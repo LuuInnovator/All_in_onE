@@ -1,13 +1,13 @@
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
-const { getUser, addExp, saveDB } = require('./database');
+const { getUser, addExp, getCombatStats, getMusicTierInfo, saveDB } = require('./database');
 
 const activeBosses = new Map();
 
 const BOSS_POOL = [
     { name: 'Hỏa Ngục Cự Long', maxHp: 3500, atk: 35, rewardGold: 4000, rewardGem: 15, rewardExp: 600, icon: '🐉' },
-    { name: 'Vua Xương Hắc Ám', maxHp: 2500, atk: 25, rewardGold: 2800, rewardGem: 10, rewardExp: 450, icon: '💀' },
-    { name: 'Thủy Quái Leviathan', maxHp: 5000, atk: 45, rewardGold: 6000, rewardGem: 25, rewardExp: 900, icon: '🌊' },
-    { name: 'Ma Thần Hỗn Mang', maxHp: 7500, atk: 60, rewardGold: 9500, rewardGem: 40, rewardExp: 1400, icon: '👹' }
+    { name: 'Ma Vương Tạp Âm', maxHp: 2800, atk: 28, rewardGold: 3200, rewardGem: 12, rewardExp: 500, icon: '🎸' },
+    { name: 'Thủy Quái Sóng Siêu Thanh', maxHp: 5200, atk: 45, rewardGold: 6200, rewardGem: 25, rewardExp: 950, icon: '🌊' },
+    { name: 'Cổ Thần Hỗn Mang Giao Hưởng', maxHp: 8000, atk: 60, rewardGold: 10000, rewardGem: 40, rewardExp: 1500, icon: '👹' }
 ];
 
 function createHpBar(hp, maxHp) {
@@ -34,7 +34,7 @@ function buildBossEmbed(boss) {
             `💰 **Quỹ thưởng chia theo sát thương:** **${boss.rewardGold.toLocaleString()} 🪙** + **${boss.rewardGem} 💎** + **${boss.rewardExp} EXP**\n\n` +
             `⚔️ **Top Sát Thương Hiện Tại:**\n${topText}`
         )
-        .setFooter({ text: 'Mỗi đòn đánh cách nhau 4 giây. Cẩn thận Boss phản đòn!' })
+        .setFooter({ text: 'Danh hiệu nghe nhạc càng cao, Công Kích & Chí Mạng đánh Boss càng khủng!' })
         .setTimestamp();
 }
 
@@ -83,12 +83,12 @@ function attackBoss(guildId, member) {
     }
 
     boss.cooldowns[member.id] = now;
-    const playerAtk = u.atk + u.weaponLevel * 8;
-    const playerDef = u.def + u.armorLevel * 5;
+    const { totalAtk, totalDef, critChance } = getCombatStats(u);
+    const tierTitle = getMusicTierInfo(u.musicSeconds).current.title;
 
-    const isCrit = Math.random() < 0.25;
-    const dmgDealt = Math.floor(playerAtk * (isCrit ? 1.8 : 1.0) * (0.9 + Math.random() * 0.25));
-    const dmgTaken = Math.max(3, boss.atk - Math.floor(playerDef * 0.5));
+    const isCrit = Math.random() < critChance;
+    const dmgDealt = Math.floor(totalAtk * (isCrit ? 1.85 : 1.0) * (0.9 + Math.random() * 0.25));
+    const dmgTaken = Math.max(3, boss.atk - Math.floor(totalDef * 0.5));
 
     boss.hp = Math.max(0, boss.hp - dmgDealt);
     u.hp = Math.max(1, u.hp - dmgTaken);
@@ -98,9 +98,8 @@ function attackBoss(guildId, member) {
     }
     boss.contributors[member.id].dmg += dmgDealt;
 
-    let logMsg = `${isCrit ? '💥 **CHÍ MẠNG!**' : '⚔️'} **${member.user.username}** gây **${dmgDealt.toLocaleString()}** sát thương lên **${boss.name}** (chịu \`-${dmgTaken} HP\`).`;
+    let logMsg = `${isCrit ? '💥 **CHÍ MẠNG!**' : '⚔️'} **[${tierTitle}] ${member.user.username}** gây **${dmgDealt.toLocaleString()}** sát thương (chịu \`-${dmgTaken} HP\`).`;
 
-    // Kiểm tra Boss chết & khóa chống nhận thưởng trùng
     if (boss.hp === 0 && !boss.isDead) {
         boss.isDead = true;
         const totalDmg = Object.values(boss.contributors).reduce((sum, c) => sum + c.dmg, 0) || 1;
@@ -108,15 +107,16 @@ function attackBoss(guildId, member) {
 
         for (const [uid, info] of Object.entries(boss.contributors)) {
             const share = info.dmg / totalDmg;
-            const goldWon = Math.max(100, Math.round(boss.rewardGold * share));
-            const gemWon = Math.max(1, Math.round(boss.rewardGem * share));
-            const expWon = Math.max(50, Math.round(boss.rewardExp * share));
-
             const participant = getUser(guildId, uid, info.name);
+            const { totalResourceMult } = getCombatStats(participant);
+
+            const goldWon = Math.max(100, Math.round(boss.rewardGold * share * totalResourceMult));
+            const gemWon = Math.max(1, Math.round(boss.rewardGem * share));
+            const { actualExp } = addExp(guildId, uid, info.name, Math.max(50, Math.round(boss.rewardExp * share)));
+
             participant.gold += goldWon;
             participant.gem += gemWon;
-            addExp(guildId, uid, info.name, expWon);
-            rewardLines.push(`• <@${uid}>: **+${goldWon.toLocaleString()} 🪙**, **+${gemWon} 💎**, **+${expWon} EXP**`);
+            rewardLines.push(`• <@${uid}>: **+${goldWon.toLocaleString()} 🪙**, **+${gemWon} 💎**, **+${actualExp} EXP**`);
         }
 
         saveDB();
@@ -125,7 +125,7 @@ function attackBoss(guildId, member) {
         const winEmbed = new EmbedBuilder()
             .setColor('#F1C40F')
             .setTitle(`🎉 BOSS ${boss.name.toUpperCase()} ĐÃ BỊ HẠ GỤC!`)
-            .setDescription(`Đòn kết liễu thuộc về **${member.user.username}**!\n\n**Phần thưởng chia đều theo công trạng:**\n${rewardLines.join('\n')}`);
+            .setDescription(`Đòn kết liễu thuộc về **${member.user.username}**!\n\n**Phần thưởng chia theo sát thương & Boost Nhạc Đạo:**\n${rewardLines.join('\n')}`);
 
         return { boss, logMsg, winEmbed };
     }

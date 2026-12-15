@@ -9,7 +9,7 @@ const {
 } = require('@discordjs/voice');
 const { spawn } = require('child_process');
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
-const { addExp } = require('./database');
+const { addExp, getMusicTierInfo, getCombatStats, saveDB } = require('./database');
 
 const queues = new Map();
 
@@ -146,7 +146,7 @@ function createMusicControlButtons(queue) {
 function createNowPlayingEmbed(song, queue) {
     const embed = new EmbedBuilder()
         .setColor('#FF007F')
-        .setAuthor({ name: '🎶 TRÌNH PHÁT NHẠC PRO v2.0 • ĐANG PHÁT' })
+        .setAuthor({ name: '🎶 TRÌNH PHÁT NHẠC PRO v3.0 • TU LUYỆN ÂM LUẬT' })
         .setTitle(song.title)
         .setURL(song.url)
         .addFields(
@@ -154,7 +154,7 @@ function createNowPlayingEmbed(song, queue) {
             { name: '👤 Yêu cầu bởi', value: `<@${song.requesterId}>`, inline: true },
             { name: '🔊 Âm lượng / EQ', value: `\`${Math.round(queue.volume * 100)}%\` | \`${queue.filter.toUpperCase()}\``, inline: true }
         )
-        .setFooter({ text: '💡 Nghe nhạc tự động nhận +15 EXP & +25 Vàng mỗi phút! Tự thoát nếu phòng trống 2 phút.' })
+        .setFooter({ text: '💡 Nghe nhạc tích lũy thời gian để mở khóa Danh Hiệu & Boost sức mạnh RPG!' })
         .setTimestamp();
 
     if (song.thumbnail) embed.setThumbnail(song.thumbnail);
@@ -205,6 +205,7 @@ async function playSong(guild, textChannel, voiceChannel, query, member) {
             emptyTimeout: null
         };
 
+        // Cộng EXP, Vàng, Thời gian nghe nhạc mỗi phút & kiểm tra đột phá Danh hiệu
         queue.rewardInterval = setInterval(() => {
             const currentChannel = guild.channels.cache.get(queue.voiceChannel.id);
             if (!currentChannel) return cleanupQueue(guild.id);
@@ -228,9 +229,28 @@ async function playSong(guild, textChannel, voiceChannel, query, member) {
 
             members.forEach(m => {
                 const { user } = addExp(guild.id, m.id, m.user.username, 15);
-                user.gold += 25;
+                const oldTier = getMusicTierInfo(user.musicSeconds).current.title;
+                const { totalResourceMult } = getCombatStats(user);
+
+                user.gold += Math.round(25 * totalResourceMult);
                 user.musicSeconds += 60;
+
+                const newTierObj = getMusicTierInfo(user.musicSeconds).current;
+                if (newTierObj.title !== oldTier) {
+                    const promoEmbed = new EmbedBuilder()
+                        .setColor(newTierObj.color)
+                        .setTitle('✨ ĐỘT PHÁ CẢNH GIỚI ÂM NHẠC!')
+                        .setDescription(
+                            `Chúc mừng <@${m.id}> đã đạt mốc **${Math.floor(user.musicSeconds / 60)} phút** nghe nhạc và thăng lên danh hiệu:\n` +
+                            `### ${newTierObj.title}\n` +
+                            `• Boost Vàng & EXP: **+${Math.round(newTierObj.resourceBonus * 100)}%**\n` +
+                            `• Boost Công Kích: **+${Math.round(newTierObj.atkBonus * 100)}%**\n` +
+                            `• Tỉ lệ Chí Mạng: **+${Math.round(newTierObj.critBonus * 100)}%**`
+                        );
+                    textChannel.send({ embeds: [promoEmbed] }).catch(() => {});
+                }
             });
+            saveDB();
         }, 60000);
 
         queues.set(guild.id, queue);

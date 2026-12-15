@@ -5,8 +5,8 @@
         "1289323582761209878": {
           "name": "._.cuteeee._.",
           "level": 2,
-          "exp": 60,
-          "gold": 1451,
+          "exp": 120,
+          "gold": 1551,
           "gem": 10,
           "hp": 125,
           "maxHp": 125,
@@ -17,7 +17,16 @@
           "lastDaily": 0,
           "lastHunt": 1797362110552,
           "lastMine": 0,
-          "musicSeconds": 240
+          "musicSeconds": 480,
+          "rodLevel": 1,
+          "lastFish": 0,
+          "boostUntil": 0,
+          "title": "Tân Binh",
+          "bag": {
+            "potion": 2,
+            "chest": 0,
+            "charm": 0
+          }
         }
       },
       "settings": {
