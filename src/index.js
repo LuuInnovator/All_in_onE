@@ -13,6 +13,7 @@ const {
 
 const {
     playSong,
+    enqueuePrebuiltSongs,
     getQueue,
     cleanupQueue,
     processQueue,
@@ -21,7 +22,7 @@ const {
     AUDIO_FILTERS
 } = require('./musicManager');
 
-const { getUser, addExp, saveDB } = require('./database');
+const { getUser, saveDB } = require('./database');
 const {
     buildProfileEmbed,
     buildMusicTiersEmbed,
@@ -33,8 +34,18 @@ const {
     handleFish,
     handleUpgrade,
     handleGacha,
+    simulateRpgArena,
     buildLeaderboardEmbed
 } = require('./gameManager');
+
+const {
+    createBand,
+    joinBand,
+    leaveBand,
+    buildBandEmbed,
+    buildBandButtons,
+    buildBandLeaderboardEmbed
+} = require('./bandManager');
 
 const { spawnBoss, attackBoss, buildBossEmbed, buildBossButton } = require('./bossManager');
 
@@ -56,11 +67,33 @@ const slashCommands = [
         .setDescription('🎶 Phát nhạc từ YouTube (tên bài hát hoặc link)')
         .addStringOption(opt => opt.setName('bai_hat').setDescription('Tên bài hát hoặc URL').setRequired(true)),
     new SlashCommandBuilder()
+        .setName('playlist')
+        .setDescription('💿 Xem và phát lại danh sách bài hát yêu thích đã lưu của bạn'),
+    new SlashCommandBuilder()
         .setName('rpg')
         .setDescription('⚔️ Mở hồ sơ Tu Luyện Âm Luật, săn quái, câu cá & cửa hàng'),
     new SlashCommandBuilder()
         .setName('nhacdao')
         .setDescription('🎵 Xem bảng Cảnh Giới Âm Nhạc & Boost theo mốc thời gian nghe nhạc'),
+    new SlashCommandBuilder()
+        .setName('bang')
+        .setDescription('🎸 Quản lý Ban Nhạc / Bang Hội cộng hưởng thời gian nghe nhạc')
+        .addStringOption(opt =>
+            opt.setName('hanh_dong')
+                .setDescription('Xem thông tin, tạo bang mới hoặc gia nhập')
+                .setRequired(false)
+                .addChoices(
+                    { name: 'Xem thông tin / Danh sách', value: 'xem' },
+                    { name: 'Tạo Ban Nhạc mới (1,000 Vàng)', value: 'tao' },
+                    { name: 'Gia nhập Ban Nhạc theo ID', value: 'vao' }
+                )
+        )
+        .addStringOption(opt => opt.setName('tham_so').setDescription('Tên Ban Nhạc (khi tạo) hoặc ID Ban Nhạc (khi vào)').setRequired(false)),
+    new SlashCommandBuilder()
+        .setName('dautruong')
+        .setDescription('🏟️ Khiêu chiến RPG 1v1 dùng sức mạnh Nhạc Khí & Cảnh Giới Âm Luật')
+        .addUserOption(opt => opt.setName('doi_thu').setDescription('Người chơi bạn muốn giao đấu').setRequired(true))
+        .addIntegerOption(opt => opt.setName('tien_cuoc').setDescription('Số vàng cược (tối thiểu 50)').setRequired(true).setMinValue(50)),
     new SlashCommandBuilder()
         .setName('boss')
         .setDescription('🐉 Triệu hồi Boss Thế Giới để cả server cùng đánh'),
@@ -101,7 +134,7 @@ const slashCommands = [
         .setDescription('🏆 Xem bảng xếp hạng cao thủ của máy chủ'),
     new SlashCommandBuilder()
         .setName('help')
-        .setDescription('📖 Xem hướng dẫn toàn bộ tính năng Âm nhạc & Cày cuốc v3.0')
+        .setDescription('📖 Xem hướng dẫn toàn bộ tính năng Âm nhạc & Cày cuốc v4.0')
 ].map(cmd => cmd.toJSON());
 
 client.once('clientReady', async () => {
@@ -111,11 +144,39 @@ client.once('clientReady', async () => {
     const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
     try {
         await rest.put(Routes.applicationCommands(process.env.CLIENT_ID), { body: slashCommands });
-        console.log('🚀 Đã đồng bộ Slash Commands v3.0 toàn cầu thành công!');
+        console.log('🚀 Đã đồng bộ Slash Commands v4.0 toàn cầu thành công!');
     } catch (err) {
         console.error('Lỗi đăng ký Slash Commands:', err);
     }
 });
+
+// --- Playlist cá nhân ---
+function buildPlaylistPayload(guildId, member) {
+    const u = getUser(guildId, member.id, member.user.username);
+    const listText = u.playlist.length
+        ? u.playlist.map((s, i) => `**#${i + 1}** [${s.title}](${s.url}) (\`${s.duration}\`)`).join('\n')
+        : '_Playlist của bạn đang trống! Bấm nút **❤️ Lưu Playlist** trên trình phát nhạc để thêm bài._';
+
+    const embed = new EmbedBuilder()
+        .setColor('#E91E63')
+        .setTitle(`💿 PLAYLIST CÁ NHÂN • ${member.user.username.toUpperCase()} (${u.playlist.length}/20)`)
+        .setDescription(listText);
+
+    const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId(`pl_play_all:${member.id}`)
+            .setLabel('▶️ Phát Toàn Bộ Playlist')
+            .setStyle(ButtonStyle.Success)
+            .setDisabled(u.playlist.length === 0),
+        new ButtonBuilder()
+            .setCustomId(`pl_clear:${member.id}`)
+            .setLabel('🗑️ Xóa Sạch Playlist')
+            .setStyle(ButtonStyle.Danger)
+            .setDisabled(u.playlist.length === 0)
+    );
+
+    return { embeds: [embed], components: [row] };
+}
 
 // --- Mini-game Tài Xỉu ---
 function playTaiXiu(guildId, member, choice, bet) {
@@ -249,28 +310,28 @@ function createPvpChallenge(guildId, challenger, opponent, bet) {
 function buildHelpEmbed() {
     return new EmbedBuilder()
         .setColor('#5865F2')
-        .setTitle('✨ HƯỚNG DẪN BOT ÂM NHẠC & TU LUYỆN ÂM LUẬT v3.0')
+        .setTitle('✨ HƯỚNG DẪN BOT ÂM NHẠC & TU LUYỆN ÂM LUẬT v4.0')
         .setDescription('Hỗ trợ đầy đủ **Slash Command (`/`)** và **Lệnh nhanh (`!`)** trên mọi máy chủ!')
         .addFields(
             {
-                name: '🎶 Âm Nhạc Pro & Tu Luyện Thời Gian',
+                name: '🎶 Âm Nhạc Pro & Playlist Cá Nhân',
                 value:
-                    '• `/play <tên/link>` hoặc `!p <tên/link>`: Phát nhạc YouTube kèm nút điều khiển EQ (**Bassboost / Nightcore / Slowed**), Âm lượng, Trộn bài.\n' +
-                    '• **Tích lũy thời gian nghe nhạc:** Tự động mở khóa **7 Cảnh Giới Danh Hiệu** (từ *Tân Binh Nhạc Số* đến *Huyền Thoại Bất Diệt*) kèm **Boost vĩnh viễn** Vàng, EXP, Công Kích và Chí Mạng!'
+                    '• `/play <tên/link>` (`!p`): Phát nhạc YouTube, chỉnh EQ (**Bassboost / Nightcore / Slowed**), Âm lượng, Trộn bài.\n' +
+                    '• `/playlist` (`!pl`): Xem và phát lại danh sách bài hát yêu thích đã lưu.'
             },
             {
-                name: '⚔️ Cày Cuốc RPG & Boss Thế Giới',
+                name: '⚔️ Tu Luyện Âm Luật, Ban Nhạc & Boss',
                 value:
-                    '• `/rpg` (`!rpg`): Hồ sơ Nhạc Đạo, Săn quái, Đào mỏ, Câu cá, Rèn Nhạc Khí/Giáp, Cửa hàng.\n' +
-                    '• `/nhacdao` (`!nhacdao`): Xem chi tiết các mốc thời gian mở khóa Danh Hiệu & Boost.\n' +
-                    '• `/boss` (`!boss`): Triệu hồi Boss Thế Giới cho cả server hợp lực đánh.'
+                    '• `/rpg` (`!rpg`): Săn quái, Đào mỏ, Câu cá, Rèn Nhạc Khí/Giáp, Cửa hàng.\n' +
+                    '• `/nhacdao` (`!nhacdao`): Xem 7 Cảnh Giới Âm Nhạc & Boost chỉ số theo tổng phút nghe nhạc.\n' +
+                    '• `/bang` (`!bang`): Tạo hoặc gia nhập **Ban Nhạc** để cộng dồn giờ nghe nhạc nhận Buff toàn bang.\n' +
+                    '• `/boss` (`!boss`): Triệu hồi Boss Thế Giới cho cả server cùng đánh.'
             },
             {
-                name: '🎲 Mini-Game Giải Trí & PvP',
+                name: '🏟️ Đấu Trường PvP & Mini-Game',
                 value:
-                    '• `/taixiu` (`!tx <tai/xiu> <vàng>`) | `/baucua` (`!bc <linh_vat> <vàng>`)\n' +
-                    '• `/pvp` (`!pvp @user <vàng>`): Thách đấu Oẳn Tù Tì cược vàng.\n' +
-                    '• `/top` (`!top`): Bảng xếp hạng cao thủ máy chủ.'
+                    '• `/dautruong @user <vàng>` (`!dt @user <vàng>`): Giao đấu RPG 1v1 bằng chỉ số Nhạc Khí & Cảnh Giới.\n' +
+                    '• `/taixiu` (`!tx`) | `/baucua` (`!bc`) | `/pvp` (`!pvp` Oẳn Tù Tì) | `/top` (`!top`).'
             }
         );
 }
@@ -287,6 +348,8 @@ client.on('interactionCreate', async interaction => {
             const query = interaction.options.getString('bai_hat');
             await interaction.reply(`🔍 Đang tìm kiếm: **${query}**...`);
             await playSong(interaction.guild, interaction.channel, voiceChannel, query, interaction.member);
+        } else if (commandName === 'playlist') {
+            await interaction.reply(buildPlaylistPayload(interaction.guild.id, interaction.member));
         } else if (commandName === 'rpg') {
             await interaction.reply({
                 embeds: [buildProfileEmbed(interaction.guild.id, interaction.member)],
@@ -296,6 +359,40 @@ client.on('interactionCreate', async interaction => {
             await interaction.reply({
                 embeds: [buildMusicTiersEmbed(interaction.guild.id, interaction.member)]
             });
+        } else if (commandName === 'bang') {
+            const action = interaction.options.getString('hanh_dong') || 'xem';
+            const param = interaction.options.getString('tham_so') || '';
+
+            if (action === 'tao') {
+                const res = createBand(interaction.guild.id, interaction.member, param);
+                if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+                return interaction.reply({
+                    content: `🎉 Chúc mừng! Bạn đã thành lập Ban Nhạc **${res.band.name}**!`,
+                    embeds: [buildBandEmbed(interaction.guild.id, interaction.member)],
+                    components: buildBandButtons(interaction.guild.id, interaction.member)
+                });
+            }
+            if (action === 'vao') {
+                const res = joinBand(interaction.guild.id, interaction.member, param.trim());
+                if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+                return interaction.reply({
+                    content: `✅ Bạn đã gia nhập Ban Nhạc **${res.band.name}**!`,
+                    embeds: [buildBandEmbed(interaction.guild.id, interaction.member)],
+                    components: buildBandButtons(interaction.guild.id, interaction.member)
+                });
+            }
+
+            await interaction.reply({
+                embeds: [buildBandEmbed(interaction.guild.id, interaction.member)],
+                components: buildBandButtons(interaction.guild.id, interaction.member)
+            });
+        } else if (commandName === 'dautruong') {
+            const opponent = interaction.options.getMember('doi_thu');
+            const bet = interaction.options.getInteger('tien_cuoc');
+            if (!opponent) return interaction.reply({ content: '❌ Không tìm thấy đối thủ trong server!', ephemeral: true });
+            const res = simulateRpgArena(interaction.guild.id, interaction.member, opponent, bet);
+            if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+            await interaction.reply({ embeds: [res.embed] });
         } else if (commandName === 'boss') {
             const boss = spawnBoss(interaction.guild.id);
             await interaction.reply({
@@ -329,6 +426,26 @@ client.on('interactionCreate', async interaction => {
         if (id.startsWith('music_')) {
             const queue = getQueue(interaction.guild.id);
             if (!queue) return interaction.reply({ content: '❌ Hiện không có bài hát nào đang phát!', ephemeral: true });
+
+            if (id === 'music_save_pl') {
+                const currentSong = queue.songs[0];
+                if (!currentSong) return interaction.reply({ content: '❌ Không có bài nào đang phát!', ephemeral: true });
+                const u = getUser(interaction.guild.id, interaction.user.id, interaction.user.username);
+                if (u.playlist.length >= 20) {
+                    return interaction.reply({ content: '⚠️ Playlist của bạn đã đầy (tối đa 20 bài)!', ephemeral: true });
+                }
+                if (u.playlist.some(s => s.url === currentSong.url)) {
+                    return interaction.reply({ content: '✅ Bài hát này đã có sẵn trong Playlist của bạn!', ephemeral: true });
+                }
+                u.playlist.push({
+                    title: currentSong.title,
+                    url: currentSong.url,
+                    duration: currentSong.duration,
+                    thumbnail: currentSong.thumbnail || ''
+                });
+                saveDB();
+                return interaction.reply({ content: `❤️ Đã lưu **${currentSong.title}** vào Playlist cá nhân của bạn!`, ephemeral: true });
+            }
 
             if (!interaction.member.voice.channel || interaction.member.voice.channel.id !== queue.voiceChannel.id) {
                 return interaction.reply({ content: '🔊 Bạn phải ở cùng kênh thoại với bot mới dùng được nút này!', ephemeral: true });
@@ -390,6 +507,48 @@ client.on('interactionCreate', async interaction => {
             } else if (id === 'music_stop') {
                 cleanupQueue(interaction.guild.id);
                 await interaction.update({ content: '⏹️ Đã dừng nhạc và ngắt kết nối!', embeds: [], components: [] });
+            }
+        }
+
+        // --- Nút Playlist Cá Nhân ---
+        if (id.startsWith('pl_')) {
+            const [action, ownerId] = id.split(':');
+            if (ownerId && interaction.user.id !== ownerId) {
+                return interaction.reply({ content: '⚠️ Đây là Playlist của người khác!', ephemeral: true });
+            }
+            const u = getUser(interaction.guild.id, interaction.user.id, interaction.user.username);
+            if (action === 'pl_play_all') {
+                const voiceChannel = interaction.member.voice.channel;
+                if (!voiceChannel) return interaction.reply({ content: '🔊 Bạn cần vào kênh thoại trước!', ephemeral: true });
+                if (!u.playlist.length) return interaction.reply({ content: '⚠️ Playlist trống!', ephemeral: true });
+                await interaction.reply(`▶️ Đang nạp **${u.playlist.length} bài hát** từ Playlist cá nhân...`);
+                await enqueuePrebuiltSongs(interaction.guild, interaction.channel, voiceChannel, u.playlist, interaction.member);
+            } else if (action === 'pl_clear') {
+                u.playlist = [];
+                saveDB();
+                await interaction.update(buildPlaylistPayload(interaction.guild.id, interaction.member));
+            }
+        }
+
+        // --- Nút Ban Nhạc ---
+        if (id.startsWith('band_')) {
+            const [action, ownerId] = id.split(':');
+            if (ownerId && interaction.user.id !== ownerId) {
+                return interaction.reply({ content: '⚠️ Hãy gõ `/bang` hoặc `!bang` để mở bảng Ban Nhạc của bạn!', ephemeral: true });
+            }
+            if (action === 'band_leave') {
+                const res = leaveBand(interaction.guild.id, interaction.member);
+                if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+                await interaction.update({
+                    content: res.message,
+                    embeds: [buildBandEmbed(interaction.guild.id, interaction.member)],
+                    components: buildBandButtons(interaction.guild.id, interaction.member)
+                });
+            } else if (action === 'band_top') {
+                await interaction.reply({
+                    embeds: [buildBandLeaderboardEmbed(interaction.guild)],
+                    ephemeral: true
+                });
             }
         }
 
@@ -562,7 +721,7 @@ client.on('interactionCreate', async interaction => {
                     if (u.gem < 3) return interaction.reply({ content: '❌ Cần **3 💎 Đá Quý**!', ephemeral: true });
                     u.gem -= 3;
                     u.boostUntil = Math.max(Date.now(), u.boostUntil) + 15 * 60 * 1000;
-                    msg = '🔥 Đã kích hoạt **Bùa May Mắn x2 Vàng & EXP** trong 15 phút (Cộng dồn với Boost Nhạc Đạo)!';
+                    msg = '🔥 Đã kích hoạt **Bùa May Mắn x2 Vàng & EXP** trong 15 phút (Cộng dồn với Boost Nhạc Đạo & Ban Nhạc)!';
                 } else if (action === 'shop_buy_chest') {
                     if (u.gold < 400) return interaction.reply({ content: '❌ Cần **400 🪙**!', ephemeral: true });
                     u.gold -= 400;
@@ -570,6 +729,7 @@ client.on('interactionCreate', async interaction => {
                     const winGem = Math.floor(Math.random() * 4);
                     u.gold += winGold;
                     u.gem += winGem;
+                    const { addExp } = require('./database');
                     addExp(guildId, member.id, member.user.username, 120);
                     msg = `🧰 Mở Rương Kho Báu nhận được: **+${winGold.toLocaleString()} 🪙**, **+${winGem} 💎** và **+120 EXP**!`;
                 } else if (action === 'shop_buy_rod') {
@@ -608,6 +768,8 @@ client.on('messageCreate', async message => {
         const query = args.join(' ');
         if (!query) return message.reply('⚠️ Hãy nhập tên bài hát hoặc link YouTube! Ví dụ: `!p Lạc Trôi`');
         await playSong(message.guild, message.channel, voiceChannel, query, message.member);
+    } else if (cmd === 'pl' || cmd === 'playlist') {
+        await message.reply(buildPlaylistPayload(message.guild.id, message.member));
     } else if (cmd === 'rpg' || cmd === 'game') {
         await message.reply({
             embeds: [buildProfileEmbed(message.guild.id, message.member)],
@@ -617,6 +779,40 @@ client.on('messageCreate', async message => {
         await message.reply({
             embeds: [buildMusicTiersEmbed(message.guild.id, message.member)]
         });
+    } else if (cmd === 'bang' || cmd === 'band') {
+        const sub = args[0]?.toLowerCase();
+        const param = args.slice(1).join(' ');
+        if (sub === 'tao') {
+            const res = createBand(message.guild.id, message.member, param);
+            if (res.error) return message.reply(res.error);
+            return message.reply({
+                content: `🎉 Thành lập Ban Nhạc **${res.band.name}** thành công!`,
+                embeds: [buildBandEmbed(message.guild.id, message.member)],
+                components: buildBandButtons(message.guild.id, message.member)
+            });
+        }
+        if (sub === 'vao') {
+            const res = joinBand(message.guild.id, message.member, param.trim());
+            if (res.error) return message.reply(res.error);
+            return message.reply({
+                content: `✅ Gia nhập Ban Nhạc **${res.band.name}** thành công!`,
+                embeds: [buildBandEmbed(message.guild.id, message.member)],
+                components: buildBandButtons(message.guild.id, message.member)
+            });
+        }
+        await message.reply({
+            embeds: [buildBandEmbed(message.guild.id, message.member)],
+            components: buildBandButtons(message.guild.id, message.member)
+        });
+    } else if (cmd === 'dt' || cmd === 'dautruong') {
+        const opponent = message.mentions.members.first();
+        const bet = parseInt(args[1], 10);
+        if (!opponent || isNaN(bet)) {
+            return message.reply('⚠️ Cú pháp: `!dt @nguoi_choi <số_vàng>` (Ví dụ: `!dt @BanBe 200`)');
+        }
+        const res = simulateRpgArena(message.guild.id, message.member, opponent, bet);
+        if (res.error) return message.reply(res.error);
+        await message.reply({ embeds: [res.embed] });
     } else if (cmd === 'boss') {
         const boss = spawnBoss(message.guild.id);
         await message.reply({

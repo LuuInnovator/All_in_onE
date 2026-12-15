@@ -29,7 +29,6 @@ function saveDB() {
 
 setInterval(saveDB, 30000);
 
-// Các mốc Cảnh Giới Âm Nhạc theo tổng số phút nghe nhạc
 const MUSIC_TIERS = [
     { minMinutes: 0, title: '🎧 Tân Binh Nhạc Số', color: '#FFD700', resourceBonus: 0, atkBonus: 0, critBonus: 0 },
     { minMinutes: 15, title: '🎵 Người Yêu Giai Điệu', color: '#1ABC9C', resourceBonus: 0.10, atkBonus: 0.05, critBonus: 0.03 },
@@ -39,6 +38,15 @@ const MUSIC_TIERS = [
     { minMinutes: 1200, title: '👑 Chí Tôn Nhạc Thần', color: '#FF0055', resourceBonus: 0.80, atkBonus: 0.65, critBonus: 0.30 },
     { minMinutes: 3000, title: '🌌 Huyền Thoại Bất Diệt', color: '#D500F9', resourceBonus: 1.20, atkBonus: 1.00, critBonus: 0.40 }
 ];
+
+function ensureGuild(guildId) {
+    if (!db.guilds[guildId]) {
+        db.guilds[guildId] = { users: {}, bands: {}, settings: { prefix: '!' } };
+    }
+    if (!db.guilds[guildId].users) db.guilds[guildId].users = {};
+    if (!db.guilds[guildId].bands) db.guilds[guildId].bands = {};
+    return db.guilds[guildId];
+}
 
 function getMusicTierInfo(musicSeconds = 0) {
     const minutes = Math.floor(musicSeconds / 60);
@@ -55,25 +63,51 @@ function getMusicTierInfo(musicSeconds = 0) {
     return { minutes, current, next, tierIndex: currentIdx };
 }
 
-function getCombatStats(u) {
+function getBandBonus(guildId, bandId) {
+    if (!bandId) return { bandName: null, bandLevel: 0, resourceBonus: 0, atkBonus: 0 };
+    const guildData = ensureGuild(guildId);
+    const band = guildData.bands[bandId];
+    if (!band) return { bandName: null, bandLevel: 0, resourceBonus: 0, atkBonus: 0 };
+
+    // Tính tổng phút nghe nhạc của tất cả thành viên trong Ban Nhạc
+    let totalMinutes = 0;
+    for (const memberId of band.members) {
+        const m = guildData.users[memberId];
+        if (m) totalMinutes += Math.floor((m.musicSeconds || 0) / 60);
+    }
+
+    const bandLevel = Math.min(10, Math.floor(totalMinutes / 120) + 1); // Mỗi 2 giờ cả bang tăng 1 cấp (tối đa Lv.10)
+    return {
+        bandName: band.name,
+        bandLevel,
+        totalMinutes,
+        resourceBonus: Number(((bandLevel - 1) * 0.05).toFixed(2)), // Tối đa +45%
+        atkBonus: Number(((bandLevel - 1) * 0.03).toFixed(2))       // Tối đa +27%
+    };
+}
+
+function getCombatStats(u, guildId = null) {
     const { current } = getMusicTierInfo(u.musicSeconds);
+    const bandInfo = guildId ? getBandBonus(guildId, u.bandId) : { resourceBonus: 0, atkBonus: 0, bandName: null, bandLevel: 0 };
+
     const baseAtk = u.atk + u.weaponLevel * 8;
-    const totalAtk = Math.round(baseAtk * (1 + current.atkBonus));
+    const totalAtk = Math.round(baseAtk * (1 + current.atkBonus + bandInfo.atkBonus));
     const totalDef = u.def + u.armorLevel * 5;
-    const critChance = Math.min(0.85, 0.10 + current.critBonus); // Mặc định 10% + bonus cảnh giới
+    const critChance = Math.min(0.85, 0.10 + current.critBonus);
     const charmMult = Date.now() < u.boostUntil ? 2 : 1;
-    const totalResourceMult = Number(((1 + current.resourceBonus) * charmMult).toFixed(2));
+    const totalResourceMult = Number(((1 + current.resourceBonus + bandInfo.resourceBonus) * charmMult).toFixed(2));
 
     return {
         totalAtk,
         totalDef,
         critChance,
         totalResourceMult,
-        tier: current
+        tier: current,
+        bandInfo
     };
 }
 
-function migrateUser(u, username) {
+function migrateUser(u, username, guildId) {
     u.name = username;
     if (typeof u.level !== 'number') u.level = 1;
     if (typeof u.exp !== 'number') u.exp = 0;
@@ -93,28 +127,36 @@ function migrateUser(u, username) {
     if (typeof u.musicSeconds !== 'number') u.musicSeconds = 0;
     if (typeof u.boostUntil !== 'number') u.boostUntil = 0;
     if (typeof u.customTitle !== 'string') u.customTitle = '';
+    if (!Array.isArray(u.playlist)) u.playlist = [];
     if (!u.bag || typeof u.bag !== 'object') {
         u.bag = { potion: 2, chest: 0, charm: 0 };
+    }
+    if (u.bandId) {
+        const g = ensureGuild(guildId);
+        if (!g.bands[u.bandId] || !g.bands[u.bandId].members.includes(u.id)) {
+            u.bandId = null;
+        }
+    } else {
+        u.bandId = null;
     }
     return u;
 }
 
 function getUser(guildId, userId, username = 'Người chơi') {
-    if (!db.guilds[guildId]) {
-        db.guilds[guildId] = { users: {}, settings: { prefix: '!' } };
-    }
-    if (!db.guilds[guildId].users[userId]) {
-        db.guilds[guildId].users[userId] = migrateUser({}, username);
+    const guildData = ensureGuild(guildId);
+    if (!guildData.users[userId]) {
+        guildData.users[userId] = migrateUser({ id: userId }, username, guildId);
         saveDB();
     } else {
-        migrateUser(db.guilds[guildId].users[userId], username);
+        guildData.users[userId].id = userId;
+        migrateUser(guildData.users[userId], username, guildId);
     }
-    return db.guilds[guildId].users[userId];
+    return guildData.users[userId];
 }
 
 function addExp(guildId, userId, username, baseAmount) {
     const user = getUser(guildId, userId, username);
-    const { totalResourceMult } = getCombatStats(user);
+    const { totalResourceMult } = getCombatStats(user, guildId);
     const amount = Math.round(baseAmount * totalResourceMult);
 
     user.exp += amount;
@@ -136,23 +178,23 @@ function addExp(guildId, userId, username, baseAmount) {
 }
 
 function getTopUsers(guildId, sortBy = 'level', limit = 10) {
-    if (!db.guilds[guildId]) return [];
-    const users = Object.entries(db.guilds[guildId].users).map(([id, data]) => ({ id, ...data }));
+    const guildData = ensureGuild(guildId);
+    const users = Object.entries(guildData.users).map(([id, data]) => ({ id, ...data }));
     return users.sort((a, b) => {
-        if (sortBy === 'music') {
-            return (b.musicSeconds || 0) - (a.musicSeconds || 0);
-        }
+        if (sortBy === 'music') return (b.musicSeconds || 0) - (a.musicSeconds || 0);
         if (b[sortBy] !== a[sortBy]) return b[sortBy] - a[sortBy];
         return (b.musicSeconds || 0) - (a.musicSeconds || 0);
     }).slice(0, limit);
 }
 
 module.exports = {
+    ensureGuild,
     getUser,
     addExp,
     getTopUsers,
     saveDB,
     MUSIC_TIERS,
     getMusicTierInfo,
+    getBandBonus,
     getCombatStats
 };

@@ -4,29 +4,30 @@
       "users": {
         "1289323582761209878": {
           "name": "._.cuteeee._.",
-          "level": 2,
-          "exp": 120,
-          "gold": 1551,
-          "gem": 10,
-          "hp": 125,
-          "maxHp": 125,
-          "atk": 20,
-          "def": 8,
-          "weaponLevel": 1,
-          "armorLevel": 1,
-          "lastDaily": 0,
-          "lastHunt": 1797362110552,
-          "lastMine": 0,
-          "musicSeconds": 480,
+          "level": 3,
+          "exp": 90,
+          "gold": 3251,
+          "gem": 15,
+          "hp": 150,
+          "maxHp": 150,
+          "atk": 25,
+          "def": 11,
+          "weaponLevel": 2,
+          "armorLevel": 2,
+          "lastDaily": 1797362983703,
+          "lastHunt": 1797363000864,
+          "lastMine": 1797362997693,
+          "musicSeconds": 780,
           "rodLevel": 1,
-          "lastFish": 0,
+          "lastFish": 1797362989910,
           "boostUntil": 0,
           "title": "Tân Binh",
           "bag": {
-            "potion": 2,
+            "potion": 3,
             "chest": 0,
             "charm": 0
-          }
+          },
+          "customTitle": ""
         }
       },
       "settings": {

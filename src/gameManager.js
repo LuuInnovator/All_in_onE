@@ -43,19 +43,22 @@ function buildProfileEmbed(guildId, member) {
     const u = getUser(guildId, member.id, member.user.username);
     const nextExp = u.level * 150;
     const { minutes, current, next } = getMusicTierInfo(u.musicSeconds);
-    const { totalAtk, totalDef, critChance, totalResourceMult } = getCombatStats(u);
+    const { totalAtk, totalDef, critChance, totalResourceMult, bandInfo } = getCombatStats(u, guildId);
     const isBoosted = Date.now() < u.boostUntil;
 
     let tierProgressText = '';
     if (next) {
         const prevMin = current.minMinutes;
         const bar = createProgressBar(minutes - prevMin, next.minMinutes - prevMin, 10);
-        tierProgressText = `${bar} (\`${minutes}/${next.minMinutes} phút\` → **${next.title}**)`;
+        tierProgressText = `${bar} (\`${minutes}/${next.minMinutes}p\` → **${next.title}**)`;
     } else {
-        tierProgressText = `${createProgressBar(1, 1, 10)} (**ĐÃ ĐẠT CẢNH GIỚI TỐI THƯỢNG**)`;
+        tierProgressText = `${createProgressBar(1, 1, 10)} (**ĐẠT CẢNH GIỚI TỐI THƯỢNG**)`;
     }
 
     const displayTitle = u.customTitle ? `${current.title} • ${u.customTitle}` : current.title;
+    const bandLine = bandInfo.bandName
+        ? `🎸 **Ban Nhạc:** \`${bandInfo.bandName}\` (Lv.${bandInfo.bandLevel} • +${Math.round(bandInfo.resourceBonus * 100)}% Vàng/EXP)`
+        : `🎸 **Ban Nhạc:** _Chưa gia nhập (/bang)_`;
 
     return new EmbedBuilder()
         .setColor(current.color)
@@ -66,8 +69,9 @@ function buildProfileEmbed(guildId, member) {
         .setTitle(displayTitle)
         .setThumbnail(member.user.displayAvatarURL())
         .setDescription(
+            `${bandLine}\n` +
             `🎧 **Thời gian nghe nhạc:** \`${formatPlayTime(u.musicSeconds)}\`\n` +
-            `📈 **Tiến độ danh hiệu tiếp theo:**\n${tierProgressText}`
+            `📈 **Tiến độ danh hiệu:** ${tierProgressText}`
         )
         .addFields(
             {
@@ -76,20 +80,20 @@ function buildProfileEmbed(guildId, member) {
                 inline: false
             },
             {
-                name: '⚡ Hiệu Ứng Boost Đang Kích Hoạt',
+                name: '⚡ Tổng Boost Đang Kích Hoạt',
                 value:
                     `• Vàng & EXP: **x${totalResourceMult}** ${isBoosted ? '🔥*(Bùa x2)*' : ''}\n` +
-                    `• Công Kích Nhạc Đạo: **+${Math.round(current.atkBonus * 100)}%**\n` +
+                    `• Công Kích Cộng Hưởng: **+${Math.round((current.atkBonus + bandInfo.atkBonus) * 100)}%**\n` +
                     `• Tỉ Lệ Chí Mạng: **${Math.round(critChance * 100)}%**`,
                 inline: false
             },
             { name: '❤️ Sinh Lực', value: `\`${u.hp}/${u.maxHp}\``, inline: true },
             { name: '⚔️ Công / 🛡️ Thủ', value: `\`${totalAtk}\` / \`${totalDef}\``, inline: true },
-            { name: '🎸 Nhạc Khí & Giáp', value: `🎸+${u.weaponLevel} | 🛡️+${u.armorLevel} | 🎣+${u.rodLevel}`, inline: true },
+            { name: '🎸 Trang Bị', value: `🎸+${u.weaponLevel} | 🛡️+${u.armorLevel} | 🎣+${u.rodLevel}`, inline: true },
             { name: '💰 Tài Sản', value: `🪙 **${u.gold.toLocaleString()}** | 💎 **${u.gem}**`, inline: true },
             { name: '📦 Túi Đồ', value: `🧪 \`${u.bag.potion}\` Bình máu`, inline: true }
         )
-        .setFooter({ text: 'Nghe nhạc càng lâu, Danh Hiệu càng rực rỡ & Boost chỉ số càng mạnh!' });
+        .setFooter({ text: 'Nghe nhạc & lập Ban Nhạc để nhân sức mạnh chiến đấu!' });
 }
 
 function buildMusicTiersEmbed(guildId, member) {
@@ -142,7 +146,7 @@ function buildShopEmbed(guildId, member) {
         .setDescription(`Tài sản của bạn: **${u.gold.toLocaleString()} 🪙 Vàng** | **${u.gem} 💎 Đá Quý**`)
         .addFields(
             { name: '🧪 Bình Máu Đại (150 🪙)', value: 'Hồi phục lập tức 100% Sinh Lực.', inline: true },
-            { name: '🧿 Bùa May Mắn x2 (3 💎)', value: 'Nhân đôi Vàng & EXP trong 15 phút (Cộng dồn với Boost Nhạc Đạo!).', inline: true },
+            { name: '🧿 Bùa May Mắn x2 (3 💎)', value: 'Nhân đôi Vàng & EXP trong 15 phút (Cộng dồn với Boost Nhạc Đạo & Ban Nhạc!).', inline: true },
             { name: '🧰 Rương Kho Báu (400 🪙)', value: 'Mở nhận ngẫu nhiên Vàng lớn, Đá Quý hoặc EXP.', inline: true },
             { name: `🎣 Nâng Cần Câu (+${u.rodLevel} → +${u.rodLevel + 1})`, value: `Giá: **${u.rodLevel * 300} 🪙** — Tăng tỉ lệ câu cá hiếm.`, inline: true },
             { name: '👑 Danh Hiệu Phụ "Trùm Phòng Trà" (20 💎)', value: 'Hiển thị song song cùng Danh Hiệu Nhạc Đạo!', inline: true }
@@ -178,7 +182,7 @@ function handleHunt(guildId, member) {
     const availableMonsters = MONSTERS.filter(m => m.minLv <= u.level + 2);
     const monster = availableMonsters[Math.floor(Math.random() * availableMonsters.length)];
 
-    const { totalAtk, totalDef, critChance, totalResourceMult, tier } = getCombatStats(u);
+    const { totalAtk, totalDef, critChance, totalResourceMult, tier } = getCombatStats(u, guildId);
     const isCrit = Math.random() < critChance;
     const effectiveAtk = Math.round(totalAtk * (isCrit ? 1.5 : 1.0));
 
@@ -243,7 +247,7 @@ function handleMine(guildId, member) {
     const roll = Math.random();
     const found = roll < 0.45 ? ores[0] : roll < 0.75 ? ores[1] : roll < 0.93 ? ores[2] : ores[3];
 
-    const { totalResourceMult } = getCombatStats(u);
+    const { totalResourceMult } = getCombatStats(u, guildId);
     const goldGain = Math.round(found.gold * totalResourceMult);
     u.gold += goldGain;
     u.gem += found.gem;
@@ -275,7 +279,7 @@ function handleFish(guildId, member) {
     else if (roll > 80) caught = FISH_POOL[2];
     else if (roll > 50) caught = FISH_POOL[1];
 
-    const { totalResourceMult } = getCombatStats(u);
+    const { totalResourceMult } = getCombatStats(u, guildId);
     const goldGain = Math.round(caught.gold * totalResourceMult);
     u.gold += goldGain;
     const { actualExp } = addExp(guildId, member.id, member.user.username, caught.exp);
@@ -343,6 +347,74 @@ function handleGacha(guildId, member) {
     };
 }
 
+// Đấu trường PvP RPG 1v1 dựa trên chỉ số Nhạc Khí & Cảnh Giới Âm Nhạc
+function simulateRpgArena(guildId, m1, m2, bet) {
+    if (m2.user.bot || m1.id === m2.id) {
+        return { error: '❌ Không thể khiêu chiến chính mình hoặc Bot!' };
+    }
+    if (isNaN(bet) || bet < 50) return { error: '❌ Tiền cược Đấu Trường tối thiểu là **50 🪙**!' };
+
+    const u1 = getUser(guildId, m1.id, m1.user.username);
+    const u2 = getUser(guildId, m2.id, m2.user.username);
+    if (u1.gold < bet) return { error: `❌ Bạn không đủ **${bet.toLocaleString()} 🪙**!` };
+    if (u2.gold < bet) return { error: `❌ Đối thủ **${m2.user.username}** không đủ **${bet.toLocaleString()} 🪙**!` };
+
+    const s1 = getCombatStats(u1, guildId);
+    const s2 = getCombatStats(u2, guildId);
+
+    let hp1 = u1.maxHp;
+    let hp2 = u2.maxHp;
+    const combatLogs = [];
+
+    for (let turn = 1; turn <= 15; turn++) {
+        const crit1 = Math.random() < s1.critChance;
+        const minDmg1 = Math.max(5, Math.floor(s1.totalAtk * 0.15));
+        const dmg1 = Math.max(minDmg1, Math.round((s1.totalAtk - s2.totalDef * 0.45) * (crit1 ? 1.6 : 1.0)));
+        hp2 = Math.max(0, hp2 - dmg1);
+
+        if (hp2 === 0) {
+            combatLogs.push(`• Hiệp ${turn}: **${m1.user.username}** ${crit1 ? '💥 **CHÍ MẠNG**' : 'tung sóng âm'} gây **${dmg1}** sát thương — hạ gục đối thủ!`);
+            break;
+        }
+
+        const crit2 = Math.random() < s2.critChance;
+        const minDmg2 = Math.max(5, Math.floor(s2.totalAtk * 0.15));
+        const dmg2 = Math.max(minDmg2, Math.round((s2.totalAtk - s1.totalDef * 0.45) * (crit2 ? 1.6 : 1.0)));
+        hp1 = Math.max(0, hp1 - dmg2);
+
+        if (turn <= 4 || hp1 === 0) {
+            combatLogs.push(
+                `• Hiệp ${turn}: **${m1.user.username}** gây **${dmg1}**${crit1 ? '💥' : ''} | **${m2.user.username}** đáp trả **${dmg2}**${crit2 ? '💥' : ''}`
+            );
+        }
+        if (hp1 === 0) break;
+    }
+
+    const p1Wins = hp1 >= hp2;
+    const winner = p1Wins ? m1 : m2;
+    const loser = p1Wins ? m2 : m1;
+    const winnerUser = p1Wins ? u1 : u2;
+    const loserUser = p1Wins ? u2 : u1;
+
+    winnerUser.gold += bet;
+    loserUser.gold = Math.max(0, loserUser.gold - bet);
+    addExp(guildId, winner.id, winner.user.username, 80);
+    saveDB();
+
+    const embed = new EmbedBuilder()
+        .setColor('#FF5722')
+        .setTitle('🏟️ ĐẤU TRƯỜNG NHẠC ĐẠO • KẾT QUẢ GIAO ĐẤU')
+        .setDescription(
+            `**${s1.tier.title} ${m1.user.username}** (⚔️${s1.totalAtk} | 🛡️${s1.totalDef})\n` +
+            `🆚\n` +
+            `**${s2.tier.title} ${m2.user.username}** (⚔️${s2.totalAtk} | 🛡️${s2.totalDef})\n\n` +
+            `**Diễn biến chính:**\n${combatLogs.join('\n')}\n\n` +
+            `🏆 **CHIẾN THẮNG:** <@${winner.id}> đánh bại <@${loser.id}> và giành được **+${bet.toLocaleString()} 🪙** + **+80 EXP**!`
+        );
+
+    return { embed };
+}
+
 function buildLeaderboardEmbed(guild) {
     const top = getTopUsers(guild.id, 'level', 10);
     const lines = top.map((u, idx) => {
@@ -369,5 +441,6 @@ module.exports = {
     handleFish,
     handleUpgrade,
     handleGacha,
+    simulateRpgArena,
     buildLeaderboardEmbed
 };
