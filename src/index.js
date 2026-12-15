@@ -16,13 +16,24 @@ const {
     enqueuePrebuiltSongs,
     getQueue,
     cleanupQueue,
+    cleanupAllQueues,
     processQueue,
     createMusicControlButtons,
     createNowPlayingEmbed,
     AUDIO_FILTERS
 } = require('./musicManager');
 
-const { getAllGuilds, getUser, addExp, saveDB } = require('./database');
+const {
+    isGuildApproved,
+    approveGuild,
+    revokeGuild,
+    getApprovedGuilds,
+    getAllGuilds,
+    getUser,
+    addExp,
+    saveDB
+} = require('./database');
+
 const {
     calculateDailyRewards,
     claimDailyReward,
@@ -49,7 +60,7 @@ const {
     buildBandLeaderboardEmbed
 } = require('./bandManager');
 
-const { spawnBoss, attackBoss, buildBossEmbed, buildBossButton } = require('./bossManager');
+const { spawnBoss, attackBoss, clearBoss, buildBossEmbed, buildBossButton } = require('./bossManager');
 
 const client = new Client({
     intents: [
@@ -61,10 +72,30 @@ const client = new Client({
 });
 
 const PREFIX = '!';
+const OWNER_ID = (process.env.OWNER_ID || '').trim();
 const pvpGames = new Map();
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
+function isOwner(userId) {
+    return Boolean(OWNER_ID) && userId === OWNER_ID;
+}
+
 const slashCommands = [
+    new SlashCommandBuilder()
+        .setName('duyetserver')
+        .setDescription('🔐 [Chủ Bot] Cấp phép hoặc thu hồi quyền hoạt động của bot tại server')
+        .addStringOption(opt =>
+            opt.setName('hanh_dong')
+                .setDescription('Chọn hành động quản trị')
+                .setRequired(true)
+                .addChoices(
+                    { name: '✅ Duyệt server hiện tại', value: 'duyet' },
+                    { name: '⛔ Hủy duyệt server hiện tại', value: 'huy' },
+                    { name: '📋 Xem danh sách server đã duyệt', value: 'danhsach' },
+                    { name: '🚪 Rời khỏi server chưa duyệt này', value: 'roi' }
+                )
+        )
+        .addStringOption(opt => opt.setName('server_id').setDescription('Nhập ID server cụ thể (tùy chọn)').setRequired(false)),
     new SlashCommandBuilder()
         .setName('play')
         .setDescription('🎶 Phát nhạc từ YouTube (tên bài hát hoặc link)')
@@ -91,10 +122,10 @@ const slashCommands = [
                 .addChoices(
                     { name: 'Xem thông tin / Danh sách', value: 'xem' },
                     { name: 'Tạo Ban Nhạc mới (1,000 Vàng)', value: 'tao' },
-                    { name: 'Gia nhập Ban Nhạc theo ID', value: 'vao' }
+                    { name: 'Gia nhập Ban Nhạc theo Tên hoặc ID', value: 'vao' }
                 )
         )
-        .addStringOption(opt => opt.setName('tham_so').setDescription('Tên Ban Nhạc (khi tạo) hoặc ID Ban Nhạc (khi vào)').setRequired(false)),
+        .addStringOption(opt => opt.setName('tham_so').setDescription('Tên Ban Nhạc (khi tạo) hoặc Tên/ID Ban Nhạc (khi vào)').setRequired(false)),
     new SlashCommandBuilder()
         .setName('dautruong')
         .setDescription('🏟️ Khiêu chiến RPG 1v1 dùng sức mạnh Nhạc Khí & Cảnh Giới Âm Luật')
@@ -140,16 +171,17 @@ const slashCommands = [
         .setDescription('🏆 Xem bảng xếp hạng cao thủ của máy chủ'),
     new SlashCommandBuilder()
         .setName('help')
-        .setDescription('📖 Xem hướng dẫn toàn bộ tính năng Âm nhạc & Cày cuốc v4.1')
+        .setDescription('📖 Xem hướng dẫn toàn bộ tính năng Âm nhạc & Cày cuốc v4.3')
 ].map(cmd => cmd.toJSON());
 
-// --- Hệ thống tự động nhắn tin riêng nhắc điểm danh kèm quà ---
+// --- Hệ thống tự động nhắn tin riêng nhắc điểm danh (Chỉ chạy với server đã duyệt) ---
 async function checkAndSendDailyReminders() {
     const guilds = getAllGuilds();
     const now = Date.now();
     const DAY_MS = 86400000;
 
     for (const [guildId, guildData] of Object.entries(guilds)) {
+        if (!isGuildApproved(guildId)) continue;
         const guild = client.guilds.cache.get(guildId);
         if (!guild || !guildData.users) continue;
 
@@ -157,7 +189,6 @@ async function checkAndSendDailyReminders() {
             const u = getUser(guildId, userId, rawUser.name || 'Người chơi');
             if (!u.dmRemind) continue;
 
-            // Chỉ nhắc nếu đã qua 24h chưa điểm danh và chưa nhắc trong vòng 24h qua
             const canClaim = now - u.lastDaily >= DAY_MS;
             const notRemindedRecently = now - u.lastDailyRemind >= DAY_MS;
 
@@ -194,28 +225,48 @@ async function checkAndSendDailyReminders() {
                     );
 
                     await discordUser.send({ embeds: [dmEmbed], components: [dmRow] });
-                    await sleep(1200); // Chống rate-limit Discord khi gửi nhiều người
-                } catch (_) {
-                    // Người dùng khóa nhận DM từ người lạ -> bỏ qua an toàn
-                }
+                    await sleep(1200);
+                } catch (_) {}
             }
         }
     }
 }
 
+client.on('guildCreate', async guild => {
+    if (isGuildApproved(guild.id)) return;
+    console.log(`⚠️ Bot vừa được thêm vào server chưa duyệt: ${guild.name} (${guild.id})`);
+
+    if (OWNER_ID) {
+        try {
+            const owner = await client.users.fetch(OWNER_ID);
+            const alertEmbed = new EmbedBuilder()
+                .setColor('#FFA500')
+                .setTitle('🛡️ YÊU CẦU CẤP PHÉP SERVER MỚI')
+                .setDescription(
+                    `Bot vừa được thêm vào máy chủ: **${guild.name}**\n` +
+                    `• **Server ID:** \`${guild.id}\`\n` +
+                    `• **Số thành viên:** \`${guild.memberCount}\`\n\n` +
+                    `Hiện tại bot đang **KHÓA** mọi tính năng tại server này.\n` +
+                    `Bạn có thể trả lời ngay tại đây lệnh \`!duyet ${guild.id}\` hoặc gõ \`/duyetserver duyet\` trong server đó.`
+                )
+                .setTimestamp();
+            await owner.send({ embeds: [alertEmbed] });
+        } catch (_) {}
+    }
+});
+
 client.once('clientReady', async () => {
     console.log(`✅ Bot đã đăng nhập với tên: ${client.user.tag}`);
-    console.log(`🌍 Đang hoạt động trên ${client.guilds.cache.size} máy chủ!`);
+    console.log(`🌍 Đang ở trong ${client.guilds.cache.size} máy chủ (Đã duyệt: ${getApprovedGuilds().length} server).`);
 
     const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
     try {
         await rest.put(Routes.applicationCommands(process.env.CLIENT_ID), { body: slashCommands });
-        console.log('🚀 Đã đồng bộ Slash Commands v4.1 toàn cầu thành công!');
+        console.log('🚀 Đã đồng bộ Slash Commands v4.3 toàn cầu thành công!');
     } catch (err) {
         console.error('Lỗi đăng ký Slash Commands:', err);
     }
 
-    // Quét nhắc điểm danh lần đầu sau 30 giây và lặp lại mỗi 15 phút
     setTimeout(checkAndSendDailyReminders, 30000);
     setInterval(checkAndSendDailyReminders, 15 * 60 * 1000);
 });
@@ -380,8 +431,8 @@ function createPvpChallenge(guildId, challenger, opponent, bet) {
 function buildHelpEmbed() {
     return new EmbedBuilder()
         .setColor('#5865F2')
-        .setTitle('✨ HƯỚNG DẪN BOT ÂM NHẠC & TU LUYỆN ÂM LUẬT v4.1')
-        .setDescription('Hỗ trợ đầy đủ **Slash Command (`/`)** và **Lệnh nhanh (`!`)** trên mọi máy chủ!')
+        .setTitle('✨ HƯỚNG DẪN BOT ÂM NHẠC & TU LUYỆN ÂM LUẬT v4.3')
+        .setDescription('Hỗ trợ đầy đủ **Slash Command (`/`)** và **Lệnh nhanh (`!`)** trên các máy chủ được cấp phép!')
         .addFields(
             {
                 name: '🎶 Âm Nhạc Pro & Playlist Cá Nhân',
@@ -408,16 +459,19 @@ function buildHelpEmbed() {
 }
 
 client.on('interactionCreate', async interaction => {
-    // 1. Xử lý nút Điểm Danh trực tiếp từ Tin nhắn riêng (DM) - không cần interaction.guild
+    // 1. Nút Điểm Danh từ DM
     if (interaction.isButton() && interaction.customId.startsWith('dm_daily:')) {
         const [, guildId, ownerId] = interaction.customId.split(':');
+        if (!isGuildApproved(guildId)) {
+            return interaction.reply({ content: '⛔ Máy chủ này hiện không còn được cấp phép sử dụng bot.', ephemeral: true });
+        }
         if (interaction.user.id !== ownerId) {
             return interaction.reply({ content: '⚠️ Nút điểm danh này không dành cho bạn!', ephemeral: true });
         }
 
         const res = claimDailyReward(guildId, interaction.user.id, interaction.user.username);
         if (res.error) {
-            return interaction.update({ content: res.error, components: [] });
+            return interaction.update({ content: res.error, embeds: [], components: [] });
         }
 
         const disabledRow = new ActionRowBuilder().addComponents(
@@ -428,15 +482,61 @@ client.on('interactionCreate', async interaction => {
                 .setDisabled(true)
         );
 
-        return interaction.update({
-            embeds: [res.embed],
-            components: [disabledRow]
-        });
+        return interaction.update({ embeds: [res.embed], components: [disabledRow] });
     }
 
     if (!interaction.guild) return;
 
-    // 2. Slash Commands trong Server
+    // 2. Lệnh quản trị /duyetserver (Chỉ OWNER_ID mới dùng được)
+    if (interaction.isChatInputCommand() && interaction.commandName === 'duyetserver') {
+        if (!isOwner(interaction.user.id)) {
+            return interaction.reply({ content: '⛔ Chỉ chủ sở hữu bot (`OWNER_ID`) mới có quyền sử dụng lệnh này!', ephemeral: true });
+        }
+
+        const action = interaction.options.getString('hanh_dong');
+        const targetGuildId = (interaction.options.getString('server_id') || interaction.guild.id).trim();
+
+        if (action === 'duyet') {
+            approveGuild(targetGuildId);
+            return interaction.reply({ content: `✅ Đã **CẤP PHÉP** cho bot hoạt động tại máy chủ ID: \`${targetGuildId}\`!`, ephemeral: true });
+        }
+        if (action === 'huy') {
+            revokeGuild(targetGuildId);
+            cleanupQueue(targetGuildId);
+            clearBoss(targetGuildId);
+            return interaction.reply({ content: `⛔ Đã **THU HỒI QUYỀN** hoạt động của bot tại máy chủ ID: \`${targetGuildId}\`!`, ephemeral: true });
+        }
+        if (action === 'danhsach') {
+            const list = getApprovedGuilds();
+            const formatted = list.length
+                ? list.map((id, i) => {
+                    const g = client.guilds.cache.get(id);
+                    return `${i + 1}. **${g ? g.name : 'Server ngoài cache'}** (\`${id}\`)`;
+                }).join('\n')
+                : '_Chưa có server nào được cấp phép._';
+            return interaction.reply({ content: `📋 **Danh sách máy chủ được cấp phép (${list.length}):**\n${formatted}`, ephemeral: true });
+        }
+        if (action === 'roi') {
+            revokeGuild(interaction.guild.id);
+            cleanupQueue(interaction.guild.id);
+            clearBoss(interaction.guild.id);
+            await interaction.reply({ content: '👋 Bot đang rời khỏi máy chủ này theo lệnh chủ sở hữu...', ephemeral: true });
+            return interaction.guild.leave();
+        }
+    }
+
+    // 3. CỔNG KIỂM SOÁT WHITELIST
+    if (!isGuildApproved(interaction.guild.id)) {
+        if (interaction.isRepliable()) {
+            return interaction.reply({
+                content: '🔒 **Bot chưa được chủ sở hữu cấp phép hoạt động tại máy chủ này.**\n*(Chủ bot dùng lệnh `/duyetserver` hoặc `!duyet` để mở khóa)*',
+                ephemeral: true
+            });
+        }
+        return;
+    }
+
+    // 4. Slash Commands trong Server đã duyệt
     if (interaction.isChatInputCommand()) {
         const { commandName } = interaction;
 
@@ -481,7 +581,7 @@ client.on('interactionCreate', async interaction => {
                 });
             }
             if (action === 'vao') {
-                const res = joinBand(interaction.guild.id, interaction.member, param.trim());
+                const res = joinBand(interaction.guild.id, interaction.member, param);
                 if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
                 return interaction.reply({
                     content: `✅ Bạn đã gia nhập Ban Nhạc **${res.band.name}**!`,
@@ -527,7 +627,7 @@ client.on('interactionCreate', async interaction => {
         }
     }
 
-    // 3. Xử lý Nút bấm trong Server
+    // 5. Xử lý Nút bấm trong Server đã duyệt
     if (interaction.isButton()) {
         const id = interaction.customId;
 
@@ -569,6 +669,7 @@ client.on('interactionCreate', async interaction => {
                 }
                 await interaction.update({ components: createMusicControlButtons(queue) });
             } else if (id === 'music_skip') {
+                queue.skipping = true;
                 queue.player.stop();
                 await interaction.reply({ content: '⏭️ Đã bỏ qua bài hát hiện tại!', ephemeral: true });
             } else if (id === 'music_loop') {
@@ -828,6 +929,9 @@ client.on('interactionCreate', async interaction => {
                     u.rodLevel += 1;
                     msg = `🎣 Nâng cấp thành công **Cần Câu +${u.rodLevel}**!`;
                 } else if (action === 'shop_buy_title') {
+                    if (u.customTitle === 'Trùm Phòng Trà') {
+                        return interaction.reply({ content: '✅ Bạn đã sở hữu danh hiệu **[Trùm Phòng Trà]** rồi!', ephemeral: true });
+                    }
                     if (u.gem < 20) return interaction.reply({ content: '❌ Cần **20 💎 Đá Quý**!', ephemeral: true });
                     u.gem -= 20;
                     u.customTitle = 'Trùm Phòng Trà';
@@ -844,12 +948,48 @@ client.on('interactionCreate', async interaction => {
     }
 });
 
-// Lệnh gõ tắt bằng Prefix (!)
+// Lệnh gõ tắt bằng Prefix (!) — hỗ trợ cả trong Server và DM cho OWNER_ID
 client.on('messageCreate', async message => {
-    if (message.author.bot || !message.guild || !message.content.startsWith(PREFIX)) return;
+    if (message.author.bot || !message.content.startsWith(PREFIX)) return;
 
     const args = message.content.slice(PREFIX.length).trim().split(/ +/);
     const cmd = args.shift().toLowerCase();
+
+    // Lệnh quản trị của Chủ Bot (dùng được cả trong Server lẫn DM)
+    if (cmd === 'duyet' || cmd === 'duyetserver') {
+        if (!isOwner(message.author.id)) return;
+        const targetId = (args[0] || message.guild?.id || '').trim();
+        if (!targetId) return message.reply('⚠️ Hãy nhập ID server! Ví dụ: `!duyet 123456789012345678`');
+        approveGuild(targetId);
+        return message.reply(`✅ Đã **CẤP PHÉP** cho bot hoạt động tại server \`${targetId}\`!`);
+    }
+    if (cmd === 'huyduyet') {
+        if (!isOwner(message.author.id)) return;
+        const targetId = (args[0] || message.guild?.id || '').trim();
+        if (!targetId) return message.reply('⚠️ Hãy nhập ID server! Ví dụ: `!huyduyet 123456789012345678`');
+        revokeGuild(targetId);
+        cleanupQueue(targetId);
+        clearBoss(targetId);
+        return message.reply(`⛔ Đã **THU HỒI QUYỀN** hoạt động của bot tại server \`${targetId}\`!`);
+    }
+    if (cmd === 'dsserver') {
+        if (!isOwner(message.author.id)) return;
+        const list = getApprovedGuilds();
+        const formatted = list.length
+            ? list.map((id, i) => {
+                const g = client.guilds.cache.get(id);
+                return `${i + 1}. **${g ? g.name : 'Server ngoài cache'}** (\`${id}\`)`;
+            }).join('\n')
+            : '_Chưa có server nào được cấp phép._';
+        return message.reply(`📋 **Danh sách server được cấp phép (${list.length}):**\n${formatted}`);
+    }
+
+    if (!message.guild) return;
+
+    // Chặn toàn bộ lệnh nếu server chưa được duyệt
+    if (!isGuildApproved(message.guild.id)) {
+        return;
+    }
 
     if (cmd === 'p' || cmd === 'play') {
         const voiceChannel = message.member.voice.channel;
@@ -890,7 +1030,7 @@ client.on('messageCreate', async message => {
             });
         }
         if (sub === 'vao') {
-            const res = joinBand(message.guild.id, message.member, param.trim());
+            const res = joinBand(message.guild.id, message.member, param);
             if (res.error) return message.reply(res.error);
             return message.reply({
                 content: `✅ Gia nhập Ban Nhạc **${res.band.name}** thành công!`,
@@ -904,7 +1044,8 @@ client.on('messageCreate', async message => {
         });
     } else if (cmd === 'dt' || cmd === 'dautruong') {
         const opponent = message.mentions.members.first();
-        const bet = parseInt(args[1], 10);
+        const betArg = args.find(a => /^\d+$/.test(a));
+        const bet = betArg ? parseInt(betArg, 10) : NaN;
         if (!opponent || isNaN(bet)) {
             return message.reply('⚠️ Cú pháp: `!dt @nguoi_choi <số_vàng>` (Ví dụ: `!dt @BanBe 200`)');
         }
@@ -933,7 +1074,8 @@ client.on('messageCreate', async message => {
         await message.reply(playBauCua(message.guild.id, message.member, pick, bet));
     } else if (cmd === 'pvp') {
         const opponent = message.mentions.members.first();
-        const bet = parseInt(args[1], 10);
+        const betArg = args.find(a => /^\d+$/.test(a));
+        const bet = betArg ? parseInt(betArg, 10) : NaN;
         if (!opponent || isNaN(bet)) {
             return message.reply('⚠️ Cú pháp: `!pvp @nguoi_choi <số_vàng>` (Ví dụ: `!pvp @BanBe 100`)');
         }
@@ -944,5 +1086,14 @@ client.on('messageCreate', async message => {
         await message.reply({ embeds: [buildHelpEmbed()] });
     }
 });
+
+function gracefulShutdown() {
+    saveDB();
+    cleanupAllQueues();
+    process.exit(0);
+}
+
+process.on('SIGINT', gracefulShutdown);
+process.on('SIGTERM', gracefulShutdown);
 
 client.login(process.env.DISCORD_TOKEN);

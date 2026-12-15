@@ -7,7 +7,7 @@ const TEMP_FILE = path.join(DATA_DIR, 'database.json.tmp');
 
 if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
 
-let db = { guilds: {} };
+let db = { guilds: {}, approvedGuilds: [] };
 if (fs.existsSync(DB_FILE)) {
     try {
         const raw = fs.readFileSync(DB_FILE, 'utf8');
@@ -17,6 +17,9 @@ if (fs.existsSync(DB_FILE)) {
         fs.copyFileSync(DB_FILE, `${DB_FILE}.bak_${Date.now()}`);
     }
 }
+
+if (!db.guilds || typeof db.guilds !== 'object') db.guilds = {};
+if (!Array.isArray(db.approvedGuilds)) db.approvedGuilds = [];
 
 function saveDB() {
     try {
@@ -28,6 +31,33 @@ function saveDB() {
 }
 
 setInterval(saveDB, 30000);
+
+function isGuildApproved(guildId) {
+    return db.approvedGuilds.includes(guildId);
+}
+
+function approveGuild(guildId) {
+    if (!db.approvedGuilds.includes(guildId)) {
+        db.approvedGuilds.push(guildId);
+        saveDB();
+        return true;
+    }
+    return false;
+}
+
+function revokeGuild(guildId) {
+    const idx = db.approvedGuilds.indexOf(guildId);
+    if (idx !== -1) {
+        db.approvedGuilds.splice(idx, 1);
+        saveDB();
+        return true;
+    }
+    return false;
+}
+
+function getApprovedGuilds() {
+    return [...db.approvedGuilds];
+}
 
 const MUSIC_TIERS = [
     { minMinutes: 0, title: '🎧 Tân Binh Nhạc Số', color: '#FFD700', resourceBonus: 0, atkBonus: 0, critBonus: 0 },
@@ -193,6 +223,10 @@ function getTopUsers(guildId, sortBy = 'level', limit = 10) {
 }
 
 module.exports = {
+    isGuildApproved,
+    approveGuild,
+    revokeGuild,
+    getApprovedGuilds,
     ensureGuild,
     getAllGuilds,
     getUser,

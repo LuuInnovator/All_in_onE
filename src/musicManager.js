@@ -9,7 +9,7 @@ const {
 } = require('@discordjs/voice');
 const { spawn } = require('child_process');
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
-const { addExp, getMusicTierInfo, getCombatStats, saveDB } = require('./database');
+const { isGuildApproved, addExp, getMusicTierInfo, getCombatStats, saveDB } = require('./database');
 
 const queues = new Map();
 
@@ -47,6 +47,12 @@ function cleanupQueue(guildId) {
         }
     } catch (_) {}
     queues.delete(guildId);
+}
+
+function cleanupAllQueues() {
+    for (const guildId of queues.keys()) {
+        cleanupQueue(guildId);
+    }
 }
 
 function formatDuration(seconds) {
@@ -150,7 +156,7 @@ function createMusicControlButtons(queue) {
 function createNowPlayingEmbed(song, queue) {
     const embed = new EmbedBuilder()
         .setColor('#FF007F')
-        .setAuthor({ name: '🎶 TRÌNH PHÁT NHẠC PRO v4.0 • TU LUYỆN ÂM LUẬT' })
+        .setAuthor({ name: '🎶 TRÌNH PHÁT NHẠC PRO v4.3 • TU LUYỆN ÂM LUẬT' })
         .setTitle(song.title)
         .setURL(song.url)
         .addFields(
@@ -203,6 +209,7 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
         isPaused: false,
         isProcessing: false,
         ignoreNextIdle: false,
+        skipping: false,
         ytProcess: null,
         ffmpegProcess: null,
         controlMessage: null,
@@ -211,6 +218,7 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
     };
 
     queue.rewardInterval = setInterval(() => {
+        if (!isGuildApproved(guild.id)) return cleanupQueue(guild.id);
         const currentChannel = guild.channels.cache.get(queue.voiceChannel.id);
         if (!currentChannel) return cleanupQueue(guild.id);
 
@@ -269,7 +277,10 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
         }
 
         const finishedSong = currentQueue.songs[0];
-        if (currentQueue.loop === 'song' && finishedSong) {
+        if (currentQueue.skipping) {
+            currentQueue.skipping = false;
+            currentQueue.songs.shift();
+        } else if (currentQueue.loop === 'song' && finishedSong) {
             // Giữ nguyên bài hiện tại
         } else if (currentQueue.loop === 'queue' && finishedSong) {
             currentQueue.songs.shift();
@@ -290,6 +301,7 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
         console.error('Lỗi AudioPlayer:', error.message);
         const currentQueue = queues.get(guild.id);
         if (!currentQueue) return;
+        currentQueue.skipping = false;
         currentQueue.songs.shift();
         if (currentQueue.songs.length > 0) processQueue(guild.id);
         else cleanupQueue(guild.id);
@@ -363,6 +375,9 @@ async function processQueue(guildId, isFilterReload = false) {
             'pipe:1'
         ], { stdio: ['pipe', 'pipe', 'ignore'] });
 
+        ytProcess.on('error', err => console.error('Lỗi tiến trình yt-dlp:', err.message));
+        ffmpegProcess.on('error', err => console.error('Lỗi tiến trình ffmpeg:', err.message));
+
         ytProcess.stdout.pipe(ffmpegProcess.stdin);
         ytProcess.stdout.on('error', () => {});
         ffmpegProcess.stdin.on('error', () => {});
@@ -409,6 +424,7 @@ module.exports = {
     enqueuePrebuiltSongs,
     getQueue,
     cleanupQueue,
+    cleanupAllQueues,
     processQueue,
     createMusicControlButtons,
     createNowPlayingEmbed,

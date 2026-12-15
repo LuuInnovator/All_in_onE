@@ -39,17 +39,22 @@ function createBand(guildId, member, bandName) {
     return { band: guildData.bands[bandId] };
 }
 
-function joinBand(guildId, member, bandId) {
+function joinBand(guildId, member, query) {
+    const cleanQuery = query.trim();
+    if (!cleanQuery) return { error: '⚠️ Hãy nhập **Tên Ban Nhạc** hoặc **ID Ban Nhạc** muốn gia nhập!' };
+
     const guildData = ensureGuild(guildId);
     const u = getUser(guildId, member.id, member.user.username);
     if (u.bandId) return { error: '⚠️ Bạn đã có Ban Nhạc rồi!' };
 
-    const band = guildData.bands[bandId];
-    if (!band) return { error: '❌ Ban Nhạc không tồn tại hoặc đã giải tán!' };
+    const band = guildData.bands[cleanQuery] ||
+        Object.values(guildData.bands).find(b => b.name.toLowerCase() === cleanQuery.toLowerCase());
+
+    if (!band) return { error: '❌ Không tìm thấy Ban Nhạc nào khớp với tên hoặc ID bạn nhập!' };
     if (band.members.length >= 15) return { error: '⚠️ Ban Nhạc này đã đạt tối đa **15 thành viên**!' };
 
     band.members.push(member.id);
-    u.bandId = bandId;
+    u.bandId = band.id;
     saveDB();
     return { band };
 }
@@ -109,7 +114,7 @@ function buildBandEmbed(guildId, member) {
     const listText = allBands.length
         ? allBands.slice(0, 10).map((b, idx) => {
             const bonus = getBandBonus(guildId, b.id);
-            return `**#${idx + 1} ${b.name}** (Lv.${bonus.bandLevel}) — 👥 \`${b.members.length}/15\` | 🎧 \`${bonus.totalMinutes}p\` | ID: \`${b.id}\``;
+            return `**#${idx + 1} ${b.name}** (Lv.${bonus.bandLevel}) — 👥 \`${b.members.length}/15\` | 🎧 \`${bonus.totalMinutes}p\``;
         }).join('\n')
         : '_Chưa có Ban Nhạc nào trong máy chủ. Hãy dùng `/bang tao <tên>` hoặc `!bang tao <tên>` (1,000 🪙) để lập bang đầu tiên!_';
 
@@ -119,7 +124,7 @@ function buildBandEmbed(guildId, member) {
         .setDescription(
             `Bạn chưa gia nhập Ban Nhạc nào.\n` +
             `• Lập bang mới: \`/bang tao <tên>\` hoặc \`!bang tao <tên>\` (Phí: **1,000 🪙**)\n` +
-            `• Xin vào bang: \`/bang vao <id_bang>\` hoặc \`!bang vao <id_bang>\`\n\n` +
+            `• Xin vào bang: \`/bang vao <tên_bang>\` hoặc \`!bang vao <tên_bang>\`\n\n` +
             `**Các Ban Nhạc đang hoạt động:**\n${listText}`
         );
 }

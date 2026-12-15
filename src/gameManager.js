@@ -39,7 +39,6 @@ function formatPlayTime(totalSeconds) {
     return `${mins} phút`;
 }
 
-// Tính toán phần quà điểm danh thực tế (đã nhân hệ số Boost Nhạc Đạo & Ban Nhạc)
 function calculateDailyRewards(guildId, u) {
     const { totalResourceMult, tier, bandInfo } = getCombatStats(u, guildId);
     const baseGold = 600;
@@ -60,7 +59,6 @@ function calculateDailyRewards(guildId, u) {
     };
 }
 
-// Xử lý nhận quà điểm danh dùng chung cho cả Server và Tin nhắn riêng (DM)
 function claimDailyReward(guildId, userId, username) {
     const u = getUser(guildId, userId, username);
     const now = Date.now();

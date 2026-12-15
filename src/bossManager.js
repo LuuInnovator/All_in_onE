@@ -1,137 +1,128 @@
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
-const { getUser, addExp, getCombatStats, getMusicTierInfo, saveDB } = require('./database');
+const { getUser, addExp, getCombatStats, saveDB } = require('./database');
 
 const activeBosses = new Map();
+const attackCooldowns = new Map();
 
 const BOSS_POOL = [
-    { name: 'Hỏa Ngục Cự Long', maxHp: 3500, atk: 35, rewardGold: 4000, rewardGem: 15, rewardExp: 600, icon: '🐉' },
-    { name: 'Ma Vương Tạp Âm', maxHp: 2800, atk: 28, rewardGold: 3200, rewardGem: 12, rewardExp: 500, icon: '🎸' },
-    { name: 'Thủy Quái Sóng Siêu Thanh', maxHp: 5200, atk: 45, rewardGold: 6200, rewardGem: 25, rewardExp: 950, icon: '🌊' },
-    { name: 'Cổ Thần Hỗn Mang Giao Hưởng', maxHp: 8000, atk: 60, rewardGold: 10000, rewardGem: 40, rewardExp: 1500, icon: '👹' }
+    { name: 'Cự Long Trầm Tích', hp: 2500, goldReward: 2500, gemReward: 8, expReward: 600, icon: '🐉' },
+    { name: 'Ma Vương Tạp Âm', hp: 3500, goldReward: 3800, gemReward: 12, expReward: 900, icon: '👹' },
+    { name: 'Thần Thú Sóng Siêu Thanh', hp: 5000, goldReward: 6000, gemReward: 18, expReward: 1500, icon: '🦁' }
 ];
 
-function createHpBar(hp, maxHp) {
-    const ratio = Math.max(0, Math.min(1, hp / maxHp));
-    const filled = Math.round(ratio * 12);
-    return '🟥'.repeat(filled) + '⬛'.repeat(12 - filled);
+function clearBoss(guildId) {
+    activeBosses.delete(guildId);
+}
+
+function spawnBoss(guildId) {
+    let boss = activeBosses.get(guildId);
+    if (boss && boss.hp > 0) return boss;
+
+    const template = BOSS_POOL[Math.floor(Math.random() * BOSS_POOL.length)];
+    boss = {
+        ...template,
+        maxHp: template.hp,
+        contributors: {},
+        spawnedAt: Date.now()
+    };
+    activeBosses.set(guildId, boss);
+    return boss;
 }
 
 function buildBossEmbed(boss) {
-    const sorted = Object.entries(boss.contributors)
-        .sort((a, b) => b[1].dmg - a[1].dmg)
-        .slice(0, 5);
+    const ratio = Math.max(0, Math.min(1, boss.hp / boss.maxHp));
+    const filled = Math.round(ratio * 12);
+    const hpBar = '🟥'.repeat(filled) + '⬛'.repeat(12 - filled);
 
-    const topText = sorted.length
-        ? sorted.map(([id, info], idx) => `${idx + 1}. <@${id}>: **${info.dmg.toLocaleString()}** sát thương`).join('\n')
-        : '_Chưa có ai ra đòn! Hãy là người đầu tiên tấn công!_';
+    const topHitters = Object.entries(boss.contributors)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 5)
+        .map(([uid, dmg], i) => `${i + 1}. <@${uid}>: \`${dmg.toLocaleString()} sát thương\``)
+        .join('\n') || '_Chưa có ai ra đòn!_';
 
     return new EmbedBuilder()
-        .setColor(boss.isDead ? '#2ECC71' : '#8E44AD')
-        .setTitle(`${boss.icon} BOSS THẾ GIỚI: ${boss.name.toUpperCase()} ${boss.isDead ? '[ĐÃ BỊ TIÊU DIỆT]' : ''}`)
+        .setColor(boss.hp > 0 ? '#E74C3C' : '#2ECC71')
+        .setTitle(`${boss.icon} BOSS THẾ GIỚI: ${boss.name.toUpperCase()}`)
         .setDescription(
             `**Sinh lực Boss:** \`${boss.hp.toLocaleString()} / ${boss.maxHp.toLocaleString()} HP\`\n` +
-            `${createHpBar(boss.hp, boss.maxHp)}\n\n` +
-            `💰 **Quỹ thưởng chia theo sát thương:** **${boss.rewardGold.toLocaleString()} 🪙** + **${boss.rewardGem} 💎** + **${boss.rewardExp} EXP**\n\n` +
-            `⚔️ **Top Sát Thương Hiện Tại:**\n${topText}`
+            `${hpBar}\n\n` +
+            `**Phần thưởng chia theo sát thương:** **${boss.goldReward.toLocaleString()} 🪙** | **${boss.gemReward} 💎** | **${boss.expReward} EXP**\n\n` +
+            `**Top Sát Thương:**\n${topHitters}`
         )
-        .setFooter({ text: 'Danh hiệu nghe nhạc càng cao, Công Kích & Chí Mạng đánh Boss càng khủng!' })
-        .setTimestamp();
+        .setFooter({ text: 'Sát thương được cộng hưởng từ Nhạc Khí, Cảnh Giới Âm Nhạc & Ban Nhạc!' });
 }
 
 function buildBossButton(disabled = false) {
     return new ActionRowBuilder().addComponents(
         new ButtonBuilder()
             .setCustomId('boss_attack')
-            .setLabel('⚔️ Tấn Công Boss')
-            .setStyle(ButtonStyle.Danger)
+            .setLabel(disabled ? '💀 Boss Đã Bị Tiêu Diệt' : '⚔️ Tấn Công Boss')
+            .setStyle(disabled ? ButtonStyle.Secondary : ButtonStyle.Danger)
             .setDisabled(disabled)
     );
 }
 
-function spawnBoss(guildId) {
-    const existing = activeBosses.get(guildId);
-    if (existing && !existing.isDead) return existing;
-
-    const template = BOSS_POOL[Math.floor(Math.random() * BOSS_POOL.length)];
-    const boss = {
-        ...template,
-        hp: template.maxHp,
-        isDead: false,
-        contributors: {},
-        cooldowns: {}
-    };
-    activeBosses.set(guildId, boss);
-    return boss;
-}
-
 function attackBoss(guildId, member) {
     const boss = activeBosses.get(guildId);
-    if (!boss || boss.isDead) {
-        return { error: '⚠️ Hiện không có Boss nào đang xuất hiện! Hãy dùng `/boss` hoặc `!boss` để triệu hồi.' };
+    if (!boss || boss.hp <= 0) {
+        return { error: '⚠️ Hiện không có Boss nào đang xuất hiện! Hãy gõ `/boss` hoặc `!boss` để triệu hồi.' };
     }
 
+    const cdKey = `${guildId}:${member.id}`;
     const now = Date.now();
-    const lastHit = boss.cooldowns[member.id] || 0;
+    const lastHit = attackCooldowns.get(cdKey) || 0;
     if (now - lastHit < 4000) {
         const wait = Math.ceil((4000 - (now - lastHit)) / 1000);
-        return { error: `⏳ Chiêu thức đang hồi! Chờ **${wait} giây** nữa.` };
+        return { error: `⏳ Chờ **${wait} giây** nữa để tung đòn tiếp theo!` };
     }
+    attackCooldowns.set(cdKey, now);
 
     const u = getUser(guildId, member.id, member.user.username);
-    if (u.hp <= 15) {
-        return { error: '🩸 Bạn đang trọng thương! Vào `/rpg` hồi máu trước khi đánh Boss.' };
-    }
-
-    boss.cooldowns[member.id] = now;
-    const { totalAtk, totalDef, critChance } = getCombatStats(u);
-    const tierTitle = getMusicTierInfo(u.musicSeconds).current.title;
-
+    const { totalAtk, critChance, tier } = getCombatStats(u, guildId);
     const isCrit = Math.random() < critChance;
-    const dmgDealt = Math.floor(totalAtk * (isCrit ? 1.85 : 1.0) * (0.9 + Math.random() * 0.25));
-    const dmgTaken = Math.max(3, boss.atk - Math.floor(totalDef * 0.5));
+    const damage = Math.round(totalAtk * (isCrit ? 1.6 : 1.0) * (0.9 + Math.random() * 0.25));
 
-    boss.hp = Math.max(0, boss.hp - dmgDealt);
-    u.hp = Math.max(1, u.hp - dmgTaken);
+    boss.hp = Math.max(0, boss.hp - damage);
+    boss.contributors[member.id] = (boss.contributors[member.id] || 0) + damage;
 
-    if (!boss.contributors[member.id]) {
-        boss.contributors[member.id] = { name: member.user.username, dmg: 0 };
-    }
-    boss.contributors[member.id].dmg += dmgDealt;
+    const logMsg = `${isCrit ? '💥 **CHÍ MẠNG!** ' : '⚔️ '}<@${member.id}> (${tier.title}) gây **${damage.toLocaleString()} sát thương** lên **${boss.name}**!`;
 
-    let logMsg = `${isCrit ? '💥 **CHÍ MẠNG!**' : '⚔️'} **[${tierTitle}] ${member.user.username}** gây **${dmgDealt.toLocaleString()}** sát thương (chịu \`-${dmgTaken} HP\`).`;
-
-    if (boss.hp === 0 && !boss.isDead) {
-        boss.isDead = true;
-        const totalDmg = Object.values(boss.contributors).reduce((sum, c) => sum + c.dmg, 0) || 1;
+    if (boss.hp === 0) {
+        activeBosses.delete(guildId);
+        const totalDamage = Object.values(boss.contributors).reduce((a, b) => a + b, 0) || 1;
         const rewardLines = [];
 
-        for (const [uid, info] of Object.entries(boss.contributors)) {
-            const share = info.dmg / totalDmg;
-            const participant = getUser(guildId, uid, info.name);
-            const { totalResourceMult } = getCombatStats(participant);
+        for (const [uid, dmg] of Object.entries(boss.contributors)) {
+            const share = Math.max(0.1, dmg / totalDamage);
+            const participant = getUser(guildId, uid, 'Chiến binh');
+            const { totalResourceMult } = getCombatStats(participant, guildId);
 
-            const goldWon = Math.max(100, Math.round(boss.rewardGold * share * totalResourceMult));
-            const gemWon = Math.max(1, Math.round(boss.rewardGem * share));
-            const { actualExp } = addExp(guildId, uid, info.name, Math.max(50, Math.round(boss.rewardExp * share)));
+            const goldGain = Math.round(boss.goldReward * share * totalResourceMult);
+            const gemGain = Math.max(1, Math.round(boss.gemReward * share));
+            const expGain = Math.round(boss.expReward * share);
 
-            participant.gold += goldWon;
-            participant.gem += gemWon;
-            rewardLines.push(`• <@${uid}>: **+${goldWon.toLocaleString()} 🪙**, **+${gemWon} 💎**, **+${actualExp} EXP**`);
+            participant.gold += goldGain;
+            participant.gem += gemGain;
+            addExp(guildId, uid, participant.name, expGain);
+            rewardLines.push(`• <@${uid}>: **+${goldGain.toLocaleString()} 🪙** | **+${gemGain} 💎** | **+${expGain} EXP**`);
         }
-
         saveDB();
-        activeBosses.delete(guildId);
 
         const winEmbed = new EmbedBuilder()
             .setColor('#F1C40F')
-            .setTitle(`🎉 BOSS ${boss.name.toUpperCase()} ĐÃ BỊ HẠ GỤC!`)
-            .setDescription(`Đòn kết liễu thuộc về **${member.user.username}**!\n\n**Phần thưởng chia theo sát thương & Boost Nhạc Đạo:**\n${rewardLines.join('\n')}`);
+            .setTitle(`🎉 ĐÃ HẠ GỤC BOSS ${boss.name.toUpperCase()}!`)
+            .setDescription(`**Chiến lợi phẩm chia cho các anh hùng:**\n${rewardLines.join('\n')}`);
 
         return { boss, logMsg, winEmbed };
     }
 
-    saveDB();
     return { boss, logMsg };
 }
 
-module.exports = { spawnBoss, attackBoss, buildBossEmbed, buildBossButton, activeBosses };
+module.exports = {
+    spawnBoss,
+    attackBoss,
+    clearBoss,
+    buildBossEmbed,
+    buildBossButton
+};
