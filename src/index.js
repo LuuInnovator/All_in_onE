@@ -22,8 +22,10 @@ const {
     AUDIO_FILTERS
 } = require('./musicManager');
 
-const { getUser, saveDB } = require('./database');
+const { getAllGuilds, getUser, addExp, saveDB } = require('./database');
 const {
+    calculateDailyRewards,
+    claimDailyReward,
     buildProfileEmbed,
     buildMusicTiersEmbed,
     buildUserGameRows,
@@ -60,6 +62,7 @@ const client = new Client({
 
 const PREFIX = '!';
 const pvpGames = new Map();
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 const slashCommands = [
     new SlashCommandBuilder()
@@ -75,6 +78,9 @@ const slashCommands = [
     new SlashCommandBuilder()
         .setName('nhacdao')
         .setDescription('🎵 Xem bảng Cảnh Giới Âm Nhạc & Boost theo mốc thời gian nghe nhạc'),
+    new SlashCommandBuilder()
+        .setName('nhacnho')
+        .setDescription('🔔 Bật hoặc tắt thông báo nhắc điểm danh qua tin nhắn riêng (DM)'),
     new SlashCommandBuilder()
         .setName('bang')
         .setDescription('🎸 Quản lý Ban Nhạc / Bang Hội cộng hưởng thời gian nghe nhạc')
@@ -134,8 +140,68 @@ const slashCommands = [
         .setDescription('🏆 Xem bảng xếp hạng cao thủ của máy chủ'),
     new SlashCommandBuilder()
         .setName('help')
-        .setDescription('📖 Xem hướng dẫn toàn bộ tính năng Âm nhạc & Cày cuốc v4.0')
+        .setDescription('📖 Xem hướng dẫn toàn bộ tính năng Âm nhạc & Cày cuốc v4.1')
 ].map(cmd => cmd.toJSON());
+
+// --- Hệ thống tự động nhắn tin riêng nhắc điểm danh kèm quà ---
+async function checkAndSendDailyReminders() {
+    const guilds = getAllGuilds();
+    const now = Date.now();
+    const DAY_MS = 86400000;
+
+    for (const [guildId, guildData] of Object.entries(guilds)) {
+        const guild = client.guilds.cache.get(guildId);
+        if (!guild || !guildData.users) continue;
+
+        for (const [userId, rawUser] of Object.entries(guildData.users)) {
+            const u = getUser(guildId, userId, rawUser.name || 'Người chơi');
+            if (!u.dmRemind) continue;
+
+            // Chỉ nhắc nếu đã qua 24h chưa điểm danh và chưa nhắc trong vòng 24h qua
+            const canClaim = now - u.lastDaily >= DAY_MS;
+            const notRemindedRecently = now - u.lastDailyRemind >= DAY_MS;
+
+            if (canClaim && notRemindedRecently) {
+                u.lastDailyRemind = now;
+                saveDB();
+
+                try {
+                    const discordUser = await client.users.fetch(userId);
+                    if (!discordUser || discordUser.bot) continue;
+
+                    const rewards = calculateDailyRewards(guildId, u);
+                    const dmEmbed = new EmbedBuilder()
+                        .setColor('#FFD700')
+                        .setAuthor({ name: `🔔 NHẮC NHỞ ĐIỂM DANH • ${guild.name.toUpperCase()}`, iconURL: guild.iconURL() || undefined })
+                        .setTitle('🎁 ĐÃ ĐẾN GIỜ NHẬN QUÀ HẰNG NGÀY!')
+                        .setDescription(
+                            `Chào **${u.name}**, bạn chưa điểm danh hôm nay tại máy chủ **${guild.name}**!\n` +
+                            `Với danh hiệu **${rewards.tierTitle}** *(Boost x${rewards.totalResourceMult})*, phần quà đang chờ bạn gồm:\n\n` +
+                            `• **+${rewards.totalGold.toLocaleString()} 🪙 Vàng**\n` +
+                            `• **+${rewards.totalGem} 💎 Đá Quý**\n` +
+                            `• **+${rewards.totalExp} EXP**\n` +
+                            `• **+${rewards.totalPotion} 🧪 Bình Máu Đại**\n\n` +
+                            `👉 Bấm ngay nút **🎁 Điểm Danh Nhận Quà Ngay** bên dưới để nhận lập tức!`
+                        )
+                        .setFooter({ text: 'Gõ /nhacnho trong server nếu bạn muốn tắt thông báo tin nhắn riêng này.' })
+                        .setTimestamp();
+
+                    const dmRow = new ActionRowBuilder().addComponents(
+                        new ButtonBuilder()
+                            .setCustomId(`dm_daily:${guildId}:${userId}`)
+                            .setLabel('🎁 Điểm Danh Nhận Quà Ngay')
+                            .setStyle(ButtonStyle.Success)
+                    );
+
+                    await discordUser.send({ embeds: [dmEmbed], components: [dmRow] });
+                    await sleep(1200); // Chống rate-limit Discord khi gửi nhiều người
+                } catch (_) {
+                    // Người dùng khóa nhận DM từ người lạ -> bỏ qua an toàn
+                }
+            }
+        }
+    }
+}
 
 client.once('clientReady', async () => {
     console.log(`✅ Bot đã đăng nhập với tên: ${client.user.tag}`);
@@ -144,10 +210,14 @@ client.once('clientReady', async () => {
     const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
     try {
         await rest.put(Routes.applicationCommands(process.env.CLIENT_ID), { body: slashCommands });
-        console.log('🚀 Đã đồng bộ Slash Commands v4.0 toàn cầu thành công!');
+        console.log('🚀 Đã đồng bộ Slash Commands v4.1 toàn cầu thành công!');
     } catch (err) {
         console.error('Lỗi đăng ký Slash Commands:', err);
     }
+
+    // Quét nhắc điểm danh lần đầu sau 30 giây và lặp lại mỗi 15 phút
+    setTimeout(checkAndSendDailyReminders, 30000);
+    setInterval(checkAndSendDailyReminders, 15 * 60 * 1000);
 });
 
 // --- Playlist cá nhân ---
@@ -310,7 +380,7 @@ function createPvpChallenge(guildId, challenger, opponent, bet) {
 function buildHelpEmbed() {
     return new EmbedBuilder()
         .setColor('#5865F2')
-        .setTitle('✨ HƯỚNG DẪN BOT ÂM NHẠC & TU LUYỆN ÂM LUẬT v4.0')
+        .setTitle('✨ HƯỚNG DẪN BOT ÂM NHẠC & TU LUYỆN ÂM LUẬT v4.1')
         .setDescription('Hỗ trợ đầy đủ **Slash Command (`/`)** và **Lệnh nhanh (`!`)** trên mọi máy chủ!')
         .addFields(
             {
@@ -320,25 +390,53 @@ function buildHelpEmbed() {
                     '• `/playlist` (`!pl`): Xem và phát lại danh sách bài hát yêu thích đã lưu.'
             },
             {
-                name: '⚔️ Tu Luyện Âm Luật, Ban Nhạc & Boss',
+                name: '⚔️ Tu Luyện Âm Luật, Ban Nhạc & Nhắc Nhở',
                 value:
                     '• `/rpg` (`!rpg`): Săn quái, Đào mỏ, Câu cá, Rèn Nhạc Khí/Giáp, Cửa hàng.\n' +
                     '• `/nhacdao` (`!nhacdao`): Xem 7 Cảnh Giới Âm Nhạc & Boost chỉ số theo tổng phút nghe nhạc.\n' +
-                    '• `/bang` (`!bang`): Tạo hoặc gia nhập **Ban Nhạc** để cộng dồn giờ nghe nhạc nhận Buff toàn bang.\n' +
+                    '• `/nhacnho` (`!nhacnho`): Bật/tắt tự động nhắn tin riêng (DM) nhắc điểm danh kèm quà.\n' +
+                    '• `/bang` (`!bang`): Tạo hoặc gia nhập **Ban Nhạc** cộng hưởng giờ nghe nhạc.\n' +
                     '• `/boss` (`!boss`): Triệu hồi Boss Thế Giới cho cả server cùng đánh.'
             },
             {
                 name: '🏟️ Đấu Trường PvP & Mini-Game',
                 value:
-                    '• `/dautruong @user <vàng>` (`!dt @user <vàng>`): Giao đấu RPG 1v1 bằng chỉ số Nhạc Khí & Cảnh Giới.\n' +
+                    '• `/dautruong @user <vàng>` (`!dt @user <vàng>`): Giao đấu RPG 1v1.\n' +
                     '• `/taixiu` (`!tx`) | `/baucua` (`!bc`) | `/pvp` (`!pvp` Oẳn Tù Tì) | `/top` (`!top`).'
             }
         );
 }
 
 client.on('interactionCreate', async interaction => {
+    // 1. Xử lý nút Điểm Danh trực tiếp từ Tin nhắn riêng (DM) - không cần interaction.guild
+    if (interaction.isButton() && interaction.customId.startsWith('dm_daily:')) {
+        const [, guildId, ownerId] = interaction.customId.split(':');
+        if (interaction.user.id !== ownerId) {
+            return interaction.reply({ content: '⚠️ Nút điểm danh này không dành cho bạn!', ephemeral: true });
+        }
+
+        const res = claimDailyReward(guildId, interaction.user.id, interaction.user.username);
+        if (res.error) {
+            return interaction.update({ content: res.error, components: [] });
+        }
+
+        const disabledRow = new ActionRowBuilder().addComponents(
+            new ButtonBuilder()
+                .setCustomId('dm_daily_done')
+                .setLabel('✅ Đã Nhận Quà Điểm Danh')
+                .setStyle(ButtonStyle.Secondary)
+                .setDisabled(true)
+        );
+
+        return interaction.update({
+            embeds: [res.embed],
+            components: [disabledRow]
+        });
+    }
+
     if (!interaction.guild) return;
 
+    // 2. Slash Commands trong Server
     if (interaction.isChatInputCommand()) {
         const { commandName } = interaction;
 
@@ -358,6 +456,16 @@ client.on('interactionCreate', async interaction => {
         } else if (commandName === 'nhacdao') {
             await interaction.reply({
                 embeds: [buildMusicTiersEmbed(interaction.guild.id, interaction.member)]
+            });
+        } else if (commandName === 'nhacnho') {
+            const u = getUser(interaction.guild.id, interaction.member.id, interaction.member.user.username);
+            u.dmRemind = !u.dmRemind;
+            saveDB();
+            await interaction.reply({
+                content: u.dmRemind
+                    ? '🔔 **Đã BẬT** tự động nhắn tin riêng (DM) nhắc nhở điểm danh & thông báo phần quà hằng ngày!'
+                    : '🔕 **Đã TẮT** thông báo nhắc nhở điểm danh qua tin nhắn riêng.',
+                ephemeral: true
             });
         } else if (commandName === 'bang') {
             const action = interaction.options.getString('hanh_dong') || 'xem';
@@ -419,10 +527,10 @@ client.on('interactionCreate', async interaction => {
         }
     }
 
+    // 3. Xử lý Nút bấm trong Server
     if (interaction.isButton()) {
         const id = interaction.customId;
 
-        // --- Nút Điều Khiển Nhạc ---
         if (id.startsWith('music_')) {
             const queue = getQueue(interaction.guild.id);
             if (!queue) return interaction.reply({ content: '❌ Hiện không có bài hát nào đang phát!', ephemeral: true });
@@ -510,7 +618,6 @@ client.on('interactionCreate', async interaction => {
             }
         }
 
-        // --- Nút Playlist Cá Nhân ---
         if (id.startsWith('pl_')) {
             const [action, ownerId] = id.split(':');
             if (ownerId && interaction.user.id !== ownerId) {
@@ -530,7 +637,6 @@ client.on('interactionCreate', async interaction => {
             }
         }
 
-        // --- Nút Ban Nhạc ---
         if (id.startsWith('band_')) {
             const [action, ownerId] = id.split(':');
             if (ownerId && interaction.user.id !== ownerId) {
@@ -552,7 +658,6 @@ client.on('interactionCreate', async interaction => {
             }
         }
 
-        // --- Nút Boss Thế Giới ---
         if (id === 'boss_attack') {
             const res = attackBoss(interaction.guild.id, interaction.member);
             if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
@@ -572,7 +677,6 @@ client.on('interactionCreate', async interaction => {
             }
         }
 
-        // --- Nút PvP Oẳn Tù Tì ---
         if (id.startsWith('pvp:')) {
             const [, matchId, move] = id.split(':');
             const match = pvpGames.get(matchId);
@@ -629,7 +733,6 @@ client.on('interactionCreate', async interaction => {
             await interaction.update({ embeds: [resEmbed], components: [] });
         }
 
-        // --- Nút RPG, Mốc Nhạc Đạo & Cửa Hàng ---
         if (id.startsWith('game_') || id.startsWith('shop_')) {
             const [action, ownerId] = id.split(':');
             if (ownerId && interaction.user.id !== ownerId) {
@@ -670,22 +773,9 @@ client.on('interactionCreate', async interaction => {
                 saveDB();
                 await interaction.update({ embeds: [buildProfileEmbed(guildId, member)], components: rows });
             } else if (action === 'game_daily') {
-                const u = getUser(guildId, member.id, member.user.username);
-                const now = Date.now();
-                if (now - u.lastDaily < 86400000) {
-                    const hours = Math.ceil((86400000 - (now - u.lastDaily)) / 3600000);
-                    return interaction.reply({ content: `⏳ Bạn đã điểm danh hôm nay rồi! Quay lại sau **${hours} giờ**.`, ephemeral: true });
-                }
-                u.lastDaily = now;
-                u.gold += 600;
-                u.gem += 3;
-                u.bag.potion += 1;
-                saveDB();
-                const dailyEmbed = new EmbedBuilder()
-                    .setColor('#2ECC71')
-                    .setTitle('🎁 ĐIỂM DANH THÀNH CÔNG!')
-                    .setDescription('Nhận quà hằng ngày: **+600 🪙 Vàng**, **+3 💎 Đá Quý**, và **+1 🧪 Bình Máu**!');
-                await interaction.update({ embeds: [buildProfileEmbed(guildId, member), dailyEmbed], components: rows });
+                const res = claimDailyReward(guildId, member.id, member.user.username);
+                if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+                await interaction.update({ embeds: [buildProfileEmbed(guildId, member), res.embed], components: rows });
             } else if (action === 'game_upgrade_wp' || action === 'game_upgrade_ar') {
                 const res = handleUpgrade(guildId, member, action === 'game_upgrade_wp' ? 'wp' : 'ar');
                 if (res.content) return interaction.reply({ content: res.content, ephemeral: true });
@@ -729,7 +819,6 @@ client.on('interactionCreate', async interaction => {
                     const winGem = Math.floor(Math.random() * 4);
                     u.gold += winGold;
                     u.gem += winGem;
-                    const { addExp } = require('./database');
                     addExp(guildId, member.id, member.user.username, 120);
                     msg = `🧰 Mở Rương Kho Báu nhận được: **+${winGold.toLocaleString()} 🪙**, **+${winGem} 💎** và **+120 EXP**!`;
                 } else if (action === 'shop_buy_rod') {
@@ -779,6 +868,15 @@ client.on('messageCreate', async message => {
         await message.reply({
             embeds: [buildMusicTiersEmbed(message.guild.id, message.member)]
         });
+    } else if (cmd === 'nhacnho') {
+        const u = getUser(message.guild.id, message.member.id, message.member.user.username);
+        u.dmRemind = !u.dmRemind;
+        saveDB();
+        await message.reply(
+            u.dmRemind
+                ? '🔔 **Đã BẬT** tự động nhắn tin riêng (DM) nhắc nhở điểm danh kèm phần quà!'
+                : '🔕 **Đã TẮT** thông báo nhắc nhở điểm danh qua tin nhắn riêng.'
+        );
     } else if (cmd === 'bang' || cmd === 'band') {
         const sub = args[0]?.toLowerCase();
         const param = args.slice(1).join(' ');

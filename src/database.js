@@ -48,6 +48,10 @@ function ensureGuild(guildId) {
     return db.guilds[guildId];
 }
 
+function getAllGuilds() {
+    return db.guilds;
+}
+
 function getMusicTierInfo(musicSeconds = 0) {
     const minutes = Math.floor(musicSeconds / 60);
     let currentIdx = 0;
@@ -69,20 +73,19 @@ function getBandBonus(guildId, bandId) {
     const band = guildData.bands[bandId];
     if (!band) return { bandName: null, bandLevel: 0, resourceBonus: 0, atkBonus: 0 };
 
-    // Tính tổng phút nghe nhạc của tất cả thành viên trong Ban Nhạc
     let totalMinutes = 0;
     for (const memberId of band.members) {
         const m = guildData.users[memberId];
         if (m) totalMinutes += Math.floor((m.musicSeconds || 0) / 60);
     }
 
-    const bandLevel = Math.min(10, Math.floor(totalMinutes / 120) + 1); // Mỗi 2 giờ cả bang tăng 1 cấp (tối đa Lv.10)
+    const bandLevel = Math.min(10, Math.floor(totalMinutes / 120) + 1);
     return {
         bandName: band.name,
         bandLevel,
         totalMinutes,
-        resourceBonus: Number(((bandLevel - 1) * 0.05).toFixed(2)), // Tối đa +45%
-        atkBonus: Number(((bandLevel - 1) * 0.03).toFixed(2))       // Tối đa +27%
+        resourceBonus: Number(((bandLevel - 1) * 0.05).toFixed(2)),
+        atkBonus: Number(((bandLevel - 1) * 0.03).toFixed(2))
     };
 }
 
@@ -121,6 +124,8 @@ function migrateUser(u, username, guildId) {
     if (typeof u.armorLevel !== 'number') u.armorLevel = 1;
     if (typeof u.rodLevel !== 'number') u.rodLevel = 1;
     if (typeof u.lastDaily !== 'number') u.lastDaily = 0;
+    if (typeof u.lastDailyRemind !== 'number') u.lastDailyRemind = 0;
+    if (typeof u.dmRemind !== 'boolean') u.dmRemind = true;
     if (typeof u.lastHunt !== 'number') u.lastHunt = 0;
     if (typeof u.lastMine !== 'number') u.lastMine = 0;
     if (typeof u.lastFish !== 'number') u.lastFish = 0;
@@ -189,6 +194,7 @@ function getTopUsers(guildId, sortBy = 'level', limit = 10) {
 
 module.exports = {
     ensureGuild,
+    getAllGuilds,
     getUser,
     addExp,
     getTopUsers,

@@ -27,12 +27,16 @@
             "chest": 0,
             "charm": 0
           },
-          "customTitle": ""
+          "customTitle": "",
+          "id": "1289323582761209878",
+          "playlist": [],
+          "bandId": null
         }
       },
       "settings": {
         "prefix": "!"
-      }
+      },
+      "bands": {}
     }
   }
 }

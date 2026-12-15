@@ -39,6 +39,65 @@ function formatPlayTime(totalSeconds) {
     return `${mins} phút`;
 }
 
+// Tính toán phần quà điểm danh thực tế (đã nhân hệ số Boost Nhạc Đạo & Ban Nhạc)
+function calculateDailyRewards(guildId, u) {
+    const { totalResourceMult, tier, bandInfo } = getCombatStats(u, guildId);
+    const baseGold = 600;
+    const baseExp = 120;
+    const totalGold = Math.round(baseGold * totalResourceMult);
+    const totalExp = Math.round(baseExp * totalResourceMult);
+    const totalGem = 3 + (bandInfo.bandLevel >= 5 ? 1 : 0);
+    const totalPotion = 1;
+
+    return {
+        totalGold,
+        totalGem,
+        totalExp,
+        totalPotion,
+        totalResourceMult,
+        tierTitle: tier.title,
+        bandName: bandInfo.bandName
+    };
+}
+
+// Xử lý nhận quà điểm danh dùng chung cho cả Server và Tin nhắn riêng (DM)
+function claimDailyReward(guildId, userId, username) {
+    const u = getUser(guildId, userId, username);
+    const now = Date.now();
+    if (now - u.lastDaily < 86400000) {
+        const hours = Math.ceil((86400000 - (now - u.lastDaily)) / 3600000);
+        return { error: `⏳ Bạn đã điểm danh hôm nay rồi! Quay lại sau **${hours} giờ**.` };
+    }
+
+    const rewards = calculateDailyRewards(guildId, u);
+    u.lastDaily = now;
+    u.gold += rewards.totalGold;
+    u.gem += rewards.totalGem;
+    u.bag.potion += rewards.totalPotion;
+    const { leveledUp } = addExp(guildId, userId, username, 120);
+    saveDB();
+
+    let desc =
+        `Danh hiệu áp dụng: **${rewards.tierTitle}** *(Boost x${rewards.totalResourceMult})*\n\n` +
+        `🎁 **Phần quà nhận được:**\n` +
+        `• **+${rewards.totalGold.toLocaleString()} 🪙 Vàng**\n` +
+        `• **+${rewards.totalGem} 💎 Đá Quý**\n` +
+        `• **+${rewards.totalExp} EXP**\n` +
+        `• **+${rewards.totalPotion} 🧪 Bình Máu Đại**`;
+
+    if (leveledUp) {
+        desc += `\n\n🎉 **THĂNG CẤP! Bạn đã đạt Lv.${u.level} và được hồi đầy HP!**`;
+    }
+
+    const embed = new EmbedBuilder()
+        .setColor('#2ECC71')
+        .setTitle('🎁 ĐIỂM DANH HẰNG NGÀY THÀNH CÔNG!')
+        .setDescription(desc)
+        .setTimestamp();
+
+    return { embed, rewards };
+}
+
 function buildProfileEmbed(guildId, member) {
     const u = getUser(guildId, member.id, member.user.username);
     const nextExp = u.level * 150;
@@ -91,9 +150,10 @@ function buildProfileEmbed(guildId, member) {
             { name: '⚔️ Công / 🛡️ Thủ', value: `\`${totalAtk}\` / \`${totalDef}\``, inline: true },
             { name: '🎸 Trang Bị', value: `🎸+${u.weaponLevel} | 🛡️+${u.armorLevel} | 🎣+${u.rodLevel}`, inline: true },
             { name: '💰 Tài Sản', value: `🪙 **${u.gold.toLocaleString()}** | 💎 **${u.gem}**`, inline: true },
-            { name: '📦 Túi Đồ', value: `🧪 \`${u.bag.potion}\` Bình máu`, inline: true }
+            { name: '📦 Túi Đồ', value: `🧪 \`${u.bag.potion}\` Bình máu`, inline: true },
+            { name: '🔔 Nhắc Điểm Danh DM', value: u.dmRemind ? '`Đang Bật`' : '`Đang Tắt`', inline: true }
         )
-        .setFooter({ text: 'Nghe nhạc & lập Ban Nhạc để nhân sức mạnh chiến đấu!' });
+        .setFooter({ text: 'Dùng /nhacnho để bật/tắt thông báo nhắc điểm danh qua tin nhắn riêng!' });
 }
 
 function buildMusicTiersEmbed(guildId, member) {
@@ -347,7 +407,6 @@ function handleGacha(guildId, member) {
     };
 }
 
-// Đấu trường PvP RPG 1v1 dựa trên chỉ số Nhạc Khí & Cảnh Giới Âm Nhạc
 function simulateRpgArena(guildId, m1, m2, bet) {
     if (m2.user.bot || m1.id === m2.id) {
         return { error: '❌ Không thể khiêu chiến chính mình hoặc Bot!' };
@@ -431,6 +490,8 @@ function buildLeaderboardEmbed(guild) {
 }
 
 module.exports = {
+    calculateDailyRewards,
+    claimDailyReward,
     buildProfileEmbed,
     buildMusicTiersEmbed,
     buildUserGameRows,
