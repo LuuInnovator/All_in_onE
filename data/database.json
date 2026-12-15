@@ -4,20 +4,20 @@
       "users": {
         "1289323582761209878": {
           "name": "._.cuteeee._.",
-          "level": 1,
-          "exp": 90,
-          "gold": 693,
+          "level": 2,
+          "exp": 60,
+          "gold": 1451,
           "gem": 10,
-          "hp": 76,
-          "maxHp": 100,
-          "atk": 15,
-          "def": 5,
+          "hp": 125,
+          "maxHp": 125,
+          "atk": 20,
+          "def": 8,
           "weaponLevel": 1,
           "armorLevel": 1,
           "lastDaily": 0,
-          "lastHunt": 1797361889489,
+          "lastHunt": 1797362110552,
           "lastMine": 0,
-          "musicSeconds": 60
+          "musicSeconds": 240
         }
       },
       "settings": {

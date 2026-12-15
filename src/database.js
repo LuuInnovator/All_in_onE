@@ -29,36 +29,51 @@ function saveDB() {
 
 setInterval(saveDB, 30000);
 
+// Tự động bổ sung các trường mới của v2.0 cho dữ liệu cũ từ v1.1
+function migrateUser(u, username) {
+    u.name = username;
+    if (typeof u.level !== 'number') u.level = 1;
+    if (typeof u.exp !== 'number') u.exp = 0;
+    if (typeof u.gold !== 'number') u.gold = 500;
+    if (typeof u.gem !== 'number') u.gem = 10;
+    if (typeof u.hp !== 'number') u.hp = 100;
+    if (typeof u.maxHp !== 'number') u.maxHp = 100;
+    if (typeof u.atk !== 'number') u.atk = 15;
+    if (typeof u.def !== 'number') u.def = 5;
+    if (typeof u.weaponLevel !== 'number') u.weaponLevel = 1;
+    if (typeof u.armorLevel !== 'number') u.armorLevel = 1;
+    if (typeof u.rodLevel !== 'number') u.rodLevel = 1;
+    if (typeof u.lastDaily !== 'number') u.lastDaily = 0;
+    if (typeof u.lastHunt !== 'number') u.lastHunt = 0;
+    if (typeof u.lastMine !== 'number') u.lastMine = 0;
+    if (typeof u.lastFish !== 'number') u.lastFish = 0;
+    if (typeof u.musicSeconds !== 'number') u.musicSeconds = 0;
+    if (typeof u.boostUntil !== 'number') u.boostUntil = 0;
+    if (typeof u.title !== 'string') u.title = 'Tân Binh';
+    if (!u.bag || typeof u.bag !== 'object') {
+        u.bag = { potion: 2, chest: 0, charm: 0 };
+    }
+    return u;
+}
+
 function getUser(guildId, userId, username = 'Người chơi') {
     if (!db.guilds[guildId]) {
         db.guilds[guildId] = { users: {}, settings: { prefix: '!' } };
     }
     if (!db.guilds[guildId].users[userId]) {
-        db.guilds[guildId].users[userId] = {
-            name: username,
-            level: 1,
-            exp: 0,
-            gold: 500,
-            gem: 10,
-            hp: 100,
-            maxHp: 100,
-            atk: 15,
-            def: 5,
-            weaponLevel: 1,
-            armorLevel: 1,
-            lastDaily: 0,
-            lastHunt: 0,
-            lastMine: 0,
-            musicSeconds: 0
-        };
+        db.guilds[guildId].users[userId] = migrateUser({}, username);
         saveDB();
+    } else {
+        migrateUser(db.guilds[guildId].users[userId], username);
     }
-    db.guilds[guildId].users[userId].name = username;
     return db.guilds[guildId].users[userId];
 }
 
-function addExp(guildId, userId, username, amount) {
+function addExp(guildId, userId, username, baseAmount) {
     const user = getUser(guildId, userId, username);
+    const multiplier = Date.now() < user.boostUntil ? 2 : 1;
+    const amount = baseAmount * multiplier;
+
     user.exp += amount;
     let leveledUp = false;
     let nextLevelExp = user.level * 150;
@@ -74,13 +89,16 @@ function addExp(guildId, userId, username, amount) {
         leveledUp = true;
         nextLevelExp = user.level * 150;
     }
-    return { user, leveledUp };
+    return { user, leveledUp, actualExp: amount };
 }
 
 function getTopUsers(guildId, sortBy = 'level', limit = 10) {
     if (!db.guilds[guildId]) return [];
     const users = Object.entries(db.guilds[guildId].users).map(([id, data]) => ({ id, ...data }));
-    return users.sort((a, b) => b[sortBy] - a[sortBy]).slice(0, limit);
+    return users.sort((a, b) => {
+        if (b[sortBy] !== a[sortBy]) return b[sortBy] - a[sortBy];
+        return (b.gold || 0) - (a.gold || 0);
+    }).slice(0, limit);
 }
 
 module.exports = { getUser, addExp, getTopUsers, saveDB };

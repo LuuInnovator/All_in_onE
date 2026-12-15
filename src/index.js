@@ -11,16 +11,31 @@ const {
     ButtonStyle
 } = require('discord.js');
 
-const { playSong, getQueue, cleanupQueue, createMusicControlButtons } = require('./musicManager');
-const { getUser, saveDB } = require('./database');
+const {
+    playSong,
+    getQueue,
+    cleanupQueue,
+    processQueue,
+    createMusicControlButtons,
+    createNowPlayingEmbed,
+    AUDIO_FILTERS
+} = require('./musicManager');
+
+const { getUser, addExp, saveDB } = require('./database');
 const {
     buildProfileEmbed,
+    buildUserGameRows,
+    buildShopEmbed,
+    buildShopButtons,
     handleHunt,
     handleMine,
+    handleFish,
     handleUpgrade,
     handleGacha,
     buildLeaderboardEmbed
 } = require('./gameManager');
+
+const { spawnBoss, attackBoss, buildBossEmbed, buildBossButton } = require('./bossManager');
 
 const client = new Client({
     intents: [
@@ -32,25 +47,7 @@ const client = new Client({
 });
 
 const PREFIX = '!';
-
-// Gắn userId vào customId để tránh người khác bấm nhầm bảng RPG của chủ sở hữu
-function buildUserGameRows(userId) {
-    const row1 = new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`game_hunt:${userId}`).setLabel('⚔️ Săn Quái').setStyle(ButtonStyle.Danger),
-        new ButtonBuilder().setCustomId(`game_mine:${userId}`).setLabel('⛏️ Đào Khoáng').setStyle(ButtonStyle.Primary),
-        new ButtonBuilder().setCustomId(`game_heal:${userId}`).setLabel('🧪 Hồi Máu (50🪙)').setStyle(ButtonStyle.Success),
-        new ButtonBuilder().setCustomId(`game_daily:${userId}`).setLabel('🎁 Điểm Danh').setStyle(ButtonStyle.Secondary)
-    );
-
-    const row2 = new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`game_upgrade_wp:${userId}`).setLabel('🔨 Rèn Vũ Khí').setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId(`game_upgrade_ar:${userId}`).setLabel('🛡️ Rèn Giáp').setStyle(ButtonStyle.Secondary),
-        new ButtonBuilder().setCustomId(`game_gacha:${userId}`).setLabel('🎰 Vòng Quay (100🪙)').setStyle(ButtonStyle.Primary),
-        new ButtonBuilder().setCustomId(`game_top:${userId}`).setLabel('🏆 BXH Server').setStyle(ButtonStyle.Success)
-    );
-
-    return [row1, row2];
-}
+const pvpGames = new Map();
 
 const slashCommands = [
     new SlashCommandBuilder()
@@ -59,7 +56,10 @@ const slashCommands = [
         .addStringOption(opt => opt.setName('bai_hat').setDescription('Tên bài hát hoặc URL').setRequired(true)),
     new SlashCommandBuilder()
         .setName('rpg')
-        .setDescription('⚔️ Mở bảng điều khiển cày cuốc RPG, săn quái, rèn đồ & mini-game'),
+        .setDescription('⚔️ Mở bảng điều khiển cày cuốc RPG, săn quái, câu cá & cửa hàng'),
+    new SlashCommandBuilder()
+        .setName('boss')
+        .setDescription('🐉 Triệu hồi Boss Thế Giới để cả server cùng đánh'),
     new SlashCommandBuilder()
         .setName('taixiu')
         .setDescription('🎲 Chơi Tài Xỉu đặt cược bằng Vàng')
@@ -71,11 +71,33 @@ const slashCommands = [
         )
         .addIntegerOption(opt => opt.setName('tien_cuoc').setDescription('Số vàng muốn cược').setRequired(true).setMinValue(10)),
     new SlashCommandBuilder()
+        .setName('baucua')
+        .setDescription('🦀 Chơi Bầu Cua Tôm Cá đặt cược bằng Vàng')
+        .addStringOption(opt =>
+            opt.setName('linh_vat')
+                .setDescription('Chọn linh vật muốn đặt')
+                .setRequired(true)
+                .addChoices(
+                    { name: '🍐 Bầu', value: 'bau' },
+                    { name: '🦀 Cua', value: 'cua' },
+                    { name: '🦐 Tôm', value: 'tom' },
+                    { name: '🐟 Cá', value: 'ca' },
+                    { name: '🐓 Gà', value: 'ga' },
+                    { name: '🦌 Nai', value: 'nai' }
+                )
+        )
+        .addIntegerOption(opt => opt.setName('tien_cuoc').setDescription('Số vàng muốn cược').setRequired(true).setMinValue(10)),
+    new SlashCommandBuilder()
+        .setName('pvp')
+        .setDescription('✊ Thách đấu Oẳn Tù Tì cược vàng với người chơi khác')
+        .addUserOption(opt => opt.setName('doi_thu').setDescription('Người bạn muốn thách đấu').setRequired(true))
+        .addIntegerOption(opt => opt.setName('tien_cuoc').setDescription('Số vàng cược').setRequired(true).setMinValue(20)),
+    new SlashCommandBuilder()
         .setName('top')
         .setDescription('🏆 Xem bảng xếp hạng cày cuốc của máy chủ'),
     new SlashCommandBuilder()
         .setName('help')
-        .setDescription('📖 Xem hướng dẫn toàn bộ tính năng Âm nhạc & Cày cuốc')
+        .setDescription('📖 Xem hướng dẫn toàn bộ tính năng Âm nhạc & Cày cuốc v2.0')
 ].map(cmd => cmd.toJSON());
 
 client.once('clientReady', async () => {
@@ -85,12 +107,13 @@ client.once('clientReady', async () => {
     const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
     try {
         await rest.put(Routes.applicationCommands(process.env.CLIENT_ID), { body: slashCommands });
-        console.log('🚀 Đã đồng bộ Slash Commands toàn cầu thành công!');
+        console.log('🚀 Đã đồng bộ Slash Commands v2.0 toàn cầu thành công!');
     } catch (err) {
         console.error('Lỗi đăng ký Slash Commands:', err);
     }
 });
 
+// --- Mini-game Tài Xỉu ---
 function playTaiXiu(guildId, member, choice, bet) {
     const u = getUser(guildId, member.id, member.user.username);
     if (isNaN(bet) || bet < 10) return { content: '❌ Số vàng cược tối thiểu là **10 🪙**!' };
@@ -112,62 +135,180 @@ function playTaiXiu(guildId, member, choice, bet) {
         embeds: [
             new EmbedBuilder()
                 .setColor(won ? '#2ECC71' : '#E74C3C')
-                .setTitle(`🎲 SÒNG BẠC TÀI XỈU • KẾT QUẢ: ${resultText} (${total} ĐIỂM)`)
+                .setTitle(`🎲 TÀI XỈU • KẾT QUẢ: ${resultText} (${total} ĐIỂM)`)
                 .setDescription(
                     `Xúc xắc: **[ ${d1} ] - [ ${d2} ] - [ ${d3} ]**\n` +
                     `Bạn chọn: **${choice === 'tai' ? 'TÀI' : 'XỈU'}** | Cược: **${bet.toLocaleString()} 🪙**\n\n` +
                     (won
-                        ? `🎉 **THẮNG LỚN!** Bạn nhận được **+${bet.toLocaleString()} 🪙** (Tổng: **${u.gold.toLocaleString()} 🪙**)`
-                        : `💸 **THUA CUỘC!** Bạn mất **-${bet.toLocaleString()} 🪙** (Còn lại: **${u.gold.toLocaleString()} 🪙**)`)
+                        ? `🎉 **THẮNG LỚN!** Nhận **+${bet.toLocaleString()} 🪙** (Tổng: **${u.gold.toLocaleString()} 🪙**)`
+                        : `💸 **THUA CUỘC!** Mất **-${bet.toLocaleString()} 🪙** (Còn: **${u.gold.toLocaleString()} 🪙**)`)
                 )
         ]
     };
 }
 
+// --- Mini-game Bầu Cua ---
+const BAUCUA_ITEMS = {
+    bau: { name: 'Bầu', icon: '🍐' },
+    cua: { name: 'Cua', icon: '🦀' },
+    tom: { name: 'Tôm', icon: '🦐' },
+    ca: { name: 'Cá', icon: '🐟' },
+    ga: { name: 'Gà', icon: '🐓' },
+    nai: { name: 'Nai', icon: '🦌' }
+};
+
+function playBauCua(guildId, member, pick, bet) {
+    if (!BAUCUA_ITEMS[pick]) {
+        return { content: '⚠️ Chọn 1 trong 6 linh vật: `bau`, `cua`, `tom`, `ca`, `ga`, `nai`!' };
+    }
+    const u = getUser(guildId, member.id, member.user.username);
+    if (isNaN(bet) || bet < 10) return { content: '❌ Số vàng cược tối thiểu là **10 🪙**!' };
+    if (u.gold < bet) return { content: `❌ Không đủ vàng! Hiện có: **${u.gold.toLocaleString()} 🪙**.` };
+
+    const keys = Object.keys(BAUCUA_ITEMS);
+    const rolled = [
+        keys[Math.floor(Math.random() * 6)],
+        keys[Math.floor(Math.random() * 6)],
+        keys[Math.floor(Math.random() * 6)]
+    ];
+
+    const matches = rolled.filter(k => k === pick).length;
+    const rolledDisplay = rolled.map(k => `${BAUCUA_ITEMS[k].icon} ${BAUCUA_ITEMS[k].name}`).join('  |  ');
+
+    let summary = '';
+    if (matches > 0) {
+        const winAmount = bet * matches;
+        u.gold += winAmount;
+        summary = `🎉 **TRÚNG ${matches} NHÁY!** Bạn thắng **+${winAmount.toLocaleString()} 🪙** (Tổng: **${u.gold.toLocaleString()} 🪙**)`;
+    } else {
+        u.gold -= bet;
+        summary = `💸 **TRẬT LẤT!** Bạn mất **-${bet.toLocaleString()} 🪙** (Còn: **${u.gold.toLocaleString()} 🪙**)`;
+    }
+    saveDB();
+
+    return {
+        embeds: [
+            new EmbedBuilder()
+                .setColor(matches > 0 ? '#2ECC71' : '#E74C3C')
+                .setTitle('🦀 SÒNG BẦU CUA TÔM CÁ')
+                .setDescription(
+                    `**Kết quả lắc bát:**\n${rolledDisplay}\n\n` +
+                    `Bạn đặt: **${BAUCUA_ITEMS[pick].icon} ${BAUCUA_ITEMS[pick].name}** (**${bet.toLocaleString()} 🪙**)\n\n${summary}`
+                )
+        ]
+    };
+}
+
+// --- Khởi tạo PvP Oẳn Tù Tì ---
+function createPvpChallenge(guildId, challenger, opponent, bet) {
+    if (opponent.bot || opponent.id === challenger.id) {
+        return { content: '❌ Bạn không thể thách đấu chính mình hoặc Bot!' };
+    }
+    if (isNaN(bet) || bet < 20) return { content: '❌ Mức cược PvP tối thiểu là **20 🪙**!' };
+
+    const u1 = getUser(guildId, challenger.id, challenger.user.username);
+    const u2 = getUser(guildId, opponent.id, opponent.user.username);
+    if (u1.gold < bet) return { content: `❌ Bạn không đủ **${bet.toLocaleString()} 🪙** để mở kèo!` };
+    if (u2.gold < bet) return { content: `❌ Đối thủ **${opponent.user.username}** không đủ **${bet.toLocaleString()} 🪙** để theo kèo!` };
+
+    const matchId = `${Date.now()}_${challenger.id}`;
+    pvpGames.set(matchId, {
+        guildId,
+        p1: challenger.id,
+        p1Name: challenger.user.username,
+        p2: opponent.id,
+        p2Name: opponent.user.username,
+        bet,
+        moves: {}
+    });
+
+    setTimeout(() => pvpGames.delete(matchId), 60000);
+
+    const row = new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`pvp:${matchId}:keo`).setLabel('✌️ Kéo').setStyle(ButtonStyle.Primary),
+        new ButtonBuilder().setCustomId(`pvp:${matchId}:bua`).setLabel('✊ Búa').setStyle(ButtonStyle.Primary),
+        new ButtonBuilder().setCustomId(`pvp:${matchId}:bao`).setLabel('🖐️ Bao').setStyle(ButtonStyle.Primary)
+    );
+
+    const embed = new EmbedBuilder()
+        .setColor('#E67E22')
+        .setTitle('⚔️ THÁCH ĐẤU OẲN TÙ TÌ PVP!')
+        .setDescription(
+            `<@${challenger.id}> thách đấu <@${opponent.id}>!\n` +
+            `💰 **Tiền cược:** **${bet.toLocaleString()} 🪙** mỗi người.\n\n` +
+            `Cả 2 hãy bí mật bấm chọn **Kéo / Búa / Bao** bên dưới (Hết hạn sau 60 giây)!`
+        );
+
+    return { content: `<@${opponent.id}>`, embeds: [embed], components: [row] };
+}
+
 function buildHelpEmbed() {
     return new EmbedBuilder()
         .setColor('#5865F2')
-        .setTitle('✨ HƯỚNG DẪN SỬ DỤNG BOT ÂM NHẠC & CÀY CUỐC ĐA NĂNG')
-        .setDescription('Bot hỗ trợ đầy đủ **Slash Command (`/`)** và **Lệnh nhanh (`!`)**, hoạt động độc lập trên mọi máy chủ!')
+        .setTitle('✨ HƯỚNG DẪN BOT ÂM NHẠC & CÀY CUỐC ĐA NĂNG v2.0')
+        .setDescription('Hỗ trợ đầy đủ **Slash Command (`/`)** và **Lệnh nhanh (`!`)** trên mọi máy chủ!')
         .addFields(
             {
-                name: '🎶 Hệ Thống Âm Nhạc Chất Lượng Cao',
+                name: '🎶 Âm Nhạc Chất Lượng Cao (FFmpeg EQ)',
                 value:
-                    '• `/play <tên bài/link>` hoặc `!p <tên bài/link>`: Phát nhạc YouTube.\n' +
-                    '• **Bảng điều khiển nút bấm trực quan**: Tạm dừng, Bỏ qua, Lặp 1 bài / Toàn bộ, Xem hàng đợi, Dừng nhạc.\n' +
-                    '• **Đặc quyền nghe nhạc**: Treo kênh thoại nghe nhạc tự động nhận **+15 EXP & +25 Vàng mỗi phút**!'
+                    '• `/play <tên/link>` hoặc `!p <tên/link>`: Phát nhạc YouTube.\n' +
+                    '• **Nút bấm trực tiếp:** Tạm dừng, Bỏ qua, Lặp bài, Trộn bài, Tăng/Giảm Âm Lượng, và đổi hiệu ứng **Bassboost / Nightcore / Slowed**.\n' +
+                    '• **Treo nhạc nhận quà:** +15 EXP & +25 Vàng mỗi phút nghe nhạc.'
             },
             {
-                name: '⚔️ Hệ Thống Cày Cuốc RPG & Mini-Game',
+                name: '⚔️ Cày Cuốc RPG & Boss Thế Giới',
                 value:
-                    '• `/rpg` hoặc `!rpg`: Mở giao diện hồ sơ & nút bấm cày cuốc (Săn quái, Đào khoáng, Rèn vũ khí/giáp, Vòng quay may mắn, Hồi máu, Điểm danh).\n' +
-                    '• `/taixiu <tai/xiu> <tiền>` hoặc `!tx <tai/xiu> <tiền>`: Thử vận may Tài Xỉu.\n' +
-                    '• `/top` hoặc `!top`: Bảng xếp hạng cao thủ tại máy chủ.'
+                    '• `/rpg` hoặc `!rpg`: Săn quái, Đào mỏ, Câu cá, Rèn vũ khí/giáp, Vòng quay may mắn, Cửa hàng (Bùa x2, Rương, Danh hiệu).\n' +
+                    '• `/boss` hoặc `!boss`: Triệu hồi Boss Thế Giới cho cả server cùng đánh chia thưởng.'
+            },
+            {
+                name: '🎲 Mini-Game Giải Trí & PvP',
+                value:
+                    '• `/taixiu` (`!tx <tai/xiu> <vàng>`): Đổ xúc xắc Tài Xỉu.\n' +
+                    '• `/baucua` (`!bc <bau/cua/tom/ca/ga/nai> <vàng>`): Lắc Bầu Cua.\n' +
+                    '• `/pvp` (`!pvp @user <vàng>`): Thách đấu Oẳn Tù Tì cược vàng.\n' +
+                    '• `/top` (`!top`): Bảng xếp hạng cao thủ máy chủ.'
             }
-        )
-        .setFooter({ text: 'Mời bot vào bất kỳ server nào đều dùng được ngay lập tức!' });
+        );
 }
 
 client.on('interactionCreate', async interaction => {
     if (!interaction.guild) return;
 
+    // 1. Slash Commands
     if (interaction.isChatInputCommand()) {
         const { commandName } = interaction;
 
         if (commandName === 'play') {
             const voiceChannel = interaction.member.voice.channel;
-            if (!voiceChannel) return interaction.reply({ content: '🔊 Bạn cần vào một kênh thoại trước khi mở nhạc!', ephemeral: true });
+            if (!voiceChannel) return interaction.reply({ content: '🔊 Bạn cần vào kênh thoại trước!', ephemeral: true });
             const query = interaction.options.getString('bai_hat');
             await interaction.reply(`🔍 Đang tìm kiếm: **${query}**...`);
             await playSong(interaction.guild, interaction.channel, voiceChannel, query, interaction.member);
         } else if (commandName === 'rpg') {
-            const embed = buildProfileEmbed(interaction.guild.id, interaction.member);
-            const rows = buildUserGameRows(interaction.member.id);
-            await interaction.reply({ embeds: [embed], components: rows });
+            await interaction.reply({
+                embeds: [buildProfileEmbed(interaction.guild.id, interaction.member)],
+                components: buildUserGameRows(interaction.member.id)
+            });
+        } else if (commandName === 'boss') {
+            const boss = spawnBoss(interaction.guild.id);
+            await interaction.reply({
+                embeds: [buildBossEmbed(boss)],
+                components: [buildBossButton(false)]
+            });
         } else if (commandName === 'taixiu') {
             const choice = interaction.options.getString('cua');
             const bet = interaction.options.getInteger('tien_cuoc');
             await interaction.reply(playTaiXiu(interaction.guild.id, interaction.member, choice, bet));
+        } else if (commandName === 'baucua') {
+            const pick = interaction.options.getString('linh_vat');
+            const bet = interaction.options.getInteger('tien_cuoc');
+            await interaction.reply(playBauCua(interaction.guild.id, interaction.member, pick, bet));
+        } else if (commandName === 'pvp') {
+            const opponent = interaction.options.getMember('doi_thu');
+            const bet = interaction.options.getInteger('tien_cuoc');
+            if (!opponent) return interaction.reply({ content: '❌ Không tìm thấy đối thủ trong server!', ephemeral: true });
+            await interaction.reply(createPvpChallenge(interaction.guild.id, interaction.member, opponent, bet));
         } else if (commandName === 'top') {
             await interaction.reply({ embeds: [buildLeaderboardEmbed(interaction.guild)] });
         } else if (commandName === 'help') {
@@ -175,16 +316,17 @@ client.on('interactionCreate', async interaction => {
         }
     }
 
+    // 2. Xử lý Nút bấm (Buttons)
     if (interaction.isButton()) {
         const id = interaction.customId;
 
-        // --- Nút điều khiển nhạc ---
+        // --- Nút Điều Khiển Nhạc ---
         if (id.startsWith('music_')) {
             const queue = getQueue(interaction.guild.id);
             if (!queue) return interaction.reply({ content: '❌ Hiện không có bài hát nào đang phát!', ephemeral: true });
 
             if (!interaction.member.voice.channel || interaction.member.voice.channel.id !== queue.voiceChannel.id) {
-                return interaction.reply({ content: '🔊 Bạn phải ở cùng kênh thoại với bot mới dùng được nút điều khiển!', ephemeral: true });
+                return interaction.reply({ content: '🔊 Bạn phải ở cùng kênh thoại với bot mới dùng được nút này!', ephemeral: true });
             }
 
             if (id === 'music_pause_resume') {
@@ -195,15 +337,41 @@ client.on('interactionCreate', async interaction => {
                     queue.player.pause();
                     queue.isPaused = true;
                 }
-                const row = createMusicControlButtons(queue.isPaused, queue.loop);
-                await interaction.update({ components: [row] });
+                await interaction.update({ components: createMusicControlButtons(queue) });
             } else if (id === 'music_skip') {
                 queue.player.stop();
                 await interaction.reply({ content: '⏭️ Đã bỏ qua bài hát hiện tại!', ephemeral: true });
             } else if (id === 'music_loop') {
                 queue.loop = queue.loop === 'off' ? 'song' : queue.loop === 'song' ? 'queue' : 'off';
-                const row = createMusicControlButtons(queue.isPaused, queue.loop);
-                await interaction.update({ components: [row] });
+                await interaction.update({ components: createMusicControlButtons(queue) });
+            } else if (id === 'music_shuffle') {
+                if (queue.songs.length <= 2) {
+                    return interaction.reply({ content: '⚠️ Cần ít nhất 3 bài trong hàng đợi để trộn!', ephemeral: true });
+                }
+                const current = queue.songs[0];
+                const rest = queue.songs.slice(1);
+                for (let i = rest.length - 1; i > 0; i--) {
+                    const j = Math.floor(Math.random() * (i + 1));
+                    [rest[i], rest[j]] = [rest[j], rest[i]];
+                }
+                queue.songs = [current, ...rest];
+                await interaction.reply({ content: '🔀 Đã xáo trộn ngẫu nhiên danh sách bài chờ!', ephemeral: true });
+            } else if (id === 'music_vol_down' || id === 'music_vol_up') {
+                const delta = id === 'music_vol_up' ? 0.2 : -0.2;
+                queue.volume = Math.max(0.2, Math.min(2.0, Number((queue.volume + delta).toFixed(1))));
+                if (queue.currentResource?.volume) {
+                    queue.currentResource.volume.setVolume(queue.volume);
+                }
+                await interaction.update({
+                    embeds: [createNowPlayingEmbed(queue.songs[0], queue)],
+                    components: createMusicControlButtons(queue)
+                });
+            } else if (id === 'music_filter') {
+                const keys = Object.keys(AUDIO_FILTERS);
+                const nextIdx = (keys.indexOf(queue.filter) + 1) % keys.length;
+                queue.filter = keys[nextIdx];
+                await interaction.deferUpdate();
+                await processQueue(interaction.guild.id, true);
             } else if (id === 'music_queue') {
                 const list = queue.songs
                     .slice(0, 10)
@@ -220,8 +388,86 @@ client.on('interactionCreate', async interaction => {
             }
         }
 
-        // --- Nút cày cuốc RPG (Chỉ chủ sở hữu bảng được bấm) ---
-        if (id.startsWith('game_')) {
+        // --- Nút Boss Thế Giới ---
+        if (id === 'boss_attack') {
+            const res = attackBoss(interaction.guild.id, interaction.member);
+            if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+
+            if (res.winEmbed) {
+                await interaction.update({
+                    content: res.logMsg,
+                    embeds: [buildBossEmbed(res.boss), res.winEmbed],
+                    components: [buildBossButton(true)]
+                });
+            } else {
+                await interaction.update({
+                    content: res.logMsg,
+                    embeds: [buildBossEmbed(res.boss)],
+                    components: [buildBossButton(false)]
+                });
+            }
+        }
+
+        // --- Nút PvP Oẳn Tù Tì ---
+        if (id.startsWith('pvp:')) {
+            const [, matchId, move] = id.split(':');
+            const match = pvpGames.get(matchId);
+            if (!match) return interaction.reply({ content: '⌛ Trận đấu đã kết thúc hoặc hết hạn!', ephemeral: true });
+
+            const uid = interaction.user.id;
+            if (uid !== match.p1 && uid !== match.p2) {
+                return interaction.reply({ content: '⚠️ Bạn không phải người tham gia trận đấu này!', ephemeral: true });
+            }
+            if (match.moves[uid]) {
+                return interaction.reply({ content: '✅ Bạn đã chọn nước đi rồi, đang chờ đối thủ!', ephemeral: true });
+            }
+
+            match.moves[uid] = move;
+
+            if (!match.moves[match.p1] || !match.moves[match.p2]) {
+                return interaction.reply({ content: `🔒 Bạn đã khóa lựa chọn! Đang chờ đối thủ chọn...`, ephemeral: true });
+            }
+
+            // Cả 2 đã chọn xong -> Xử lý kết quả
+            pvpGames.delete(matchId);
+            const m1 = match.moves[match.p1];
+            const m2 = match.moves[match.p2];
+            const labels = { keo: '✌️ Kéo', bua: '✊ Búa', bao: '🖐️ Bao' };
+
+            const u1 = getUser(match.guildId, match.p1, match.p1Name);
+            const u2 = getUser(match.guildId, match.p2, match.p2Name);
+
+            let resultText = '';
+            if (m1 === m2) {
+                resultText = '🤝 **HÒA NHAU!** Hoàn lại tiền cược cho cả hai bên.';
+            } else if (
+                (m1 === 'keo' && m2 === 'bao') ||
+                (m1 === 'bua' && m2 === 'keo') ||
+                (m1 === 'bao' && m2 === 'bua')
+            ) {
+                u1.gold += match.bet;
+                u2.gold = Math.max(0, u2.gold - match.bet);
+                resultText = `🏆 **<@${match.p1}> CHIẾN THẮNG** và giành được **+${match.bet.toLocaleString()} 🪙**!`;
+            } else {
+                u2.gold += match.bet;
+                u1.gold = Math.max(0, u1.gold - match.bet);
+                resultText = `🏆 **<@${match.p2}> CHIẾN THẮNG** và giành được **+${match.bet.toLocaleString()} 🪙**!`;
+            }
+            saveDB();
+
+            const resEmbed = new EmbedBuilder()
+                .setColor('#2ECC71')
+                .setTitle('⚔️ KẾT QUẢ OẲN TÙ TÌ PVP')
+                .setDescription(
+                    `• <@${match.p1}> ra: **${labels[m1]}**\n` +
+                    `• <@${match.p2}> ra: **${labels[m2]}**\n\n${resultText}`
+                );
+
+            await interaction.update({ embeds: [resEmbed], components: [] });
+        }
+
+        // --- Nút RPG & Cửa Hàng ---
+        if (id.startsWith('game_') || id.startsWith('shop_')) {
             const [action, ownerId] = id.split(':');
             if (ownerId && interaction.user.id !== ownerId) {
                 return interaction.reply({
@@ -242,10 +488,20 @@ client.on('interactionCreate', async interaction => {
                 const res = handleMine(guildId, member);
                 if (res.content) return interaction.reply({ content: res.content, ephemeral: true });
                 await interaction.update({ embeds: [buildProfileEmbed(guildId, member), res.embed], components: rows });
+            } else if (action === 'game_fish') {
+                const res = handleFish(guildId, member);
+                if (res.content) return interaction.reply({ content: res.content, ephemeral: true });
+                await interaction.update({ embeds: [buildProfileEmbed(guildId, member), res.embed], components: rows });
             } else if (action === 'game_heal') {
                 const u = getUser(guildId, member.id, member.user.username);
                 if (u.hp >= u.maxHp) return interaction.reply({ content: '❤️ Máu của bạn đã đầy rồi!', ephemeral: true });
-                if (u.gold < 50) return interaction.reply({ content: '❌ Cần **50 🪙** để mua bình máu!', ephemeral: true });
+                if (u.bag.potion > 0) {
+                    u.bag.potion -= 1;
+                    u.hp = u.maxHp;
+                    saveDB();
+                    return interaction.update({ embeds: [buildProfileEmbed(guildId, member)], components: rows });
+                }
+                if (u.gold < 50) return interaction.reply({ content: '❌ Cần **50 🪙** để hồi máu!', ephemeral: true });
                 u.gold -= 50;
                 u.hp = u.maxHp;
                 saveDB();
@@ -258,13 +514,14 @@ client.on('interactionCreate', async interaction => {
                     return interaction.reply({ content: `⏳ Bạn đã điểm danh hôm nay rồi! Quay lại sau **${hours} giờ**.`, ephemeral: true });
                 }
                 u.lastDaily = now;
-                u.gold += 500;
+                u.gold += 600;
                 u.gem += 3;
+                u.bag.potion += 1;
                 saveDB();
                 const dailyEmbed = new EmbedBuilder()
                     .setColor('#2ECC71')
                     .setTitle('🎁 ĐIỂM DANH THÀNH CÔNG!')
-                    .setDescription('Bạn nhận được quà hằng ngày: **+500 🪙 Vàng** và **+3 💎 Đá Quý**!');
+                    .setDescription('Nhận quà hằng ngày: **+600 🪙 Vàng**, **+3 💎 Đá Quý**, và **+1 🧪 Bình Máu**!');
                 await interaction.update({ embeds: [buildProfileEmbed(guildId, member), dailyEmbed], components: rows });
             } else if (action === 'game_upgrade_wp' || action === 'game_upgrade_ar') {
                 const res = handleUpgrade(guildId, member, action === 'game_upgrade_wp' ? 'wp' : 'ar');
@@ -276,11 +533,62 @@ client.on('interactionCreate', async interaction => {
                 await interaction.update({ embeds: [buildProfileEmbed(guildId, member), res.embed], components: rows });
             } else if (action === 'game_top') {
                 await interaction.reply({ embeds: [buildLeaderboardEmbed(interaction.guild)], ephemeral: true });
+            } else if (action === 'game_shop') {
+                await interaction.update({
+                    embeds: [buildShopEmbed(guildId, member)],
+                    components: buildShopButtons(member.id)
+                });
+            } else if (action === 'game_back') {
+                await interaction.update({
+                    embeds: [buildProfileEmbed(guildId, member)],
+                    components: rows
+                });
+            } else if (action.startsWith('shop_buy_')) {
+                const u = getUser(guildId, member.id, member.user.username);
+                let msg = '';
+                if (action === 'shop_buy_potion') {
+                    if (u.gold < 150) return interaction.reply({ content: '❌ Cần **150 🪙**!', ephemeral: true });
+                    u.gold -= 150;
+                    u.bag.potion += 1;
+                    msg = '✅ Đã mua **+1 🧪 Bình Máu Đại** vào túi đồ!';
+                } else if (action === 'shop_buy_charm') {
+                    if (u.gem < 3) return interaction.reply({ content: '❌ Cần **3 💎 Đá Quý**!', ephemeral: true });
+                    u.gem -= 3;
+                    u.boostUntil = Math.max(Date.now(), u.boostUntil) + 15 * 60 * 1000;
+                    msg = '🔥 Đã kích hoạt **Bùa May Mắn x2 Vàng & EXP** trong 15 phút!';
+                } else if (action === 'shop_buy_chest') {
+                    if (u.gold < 400) return interaction.reply({ content: '❌ Cần **400 🪙**!', ephemeral: true });
+                    u.gold -= 400;
+                    const winGold = 250 + Math.floor(Math.random() * 600);
+                    const winGem = Math.floor(Math.random() * 4);
+                    u.gold += winGold;
+                    u.gem += winGem;
+                    addExp(guildId, member.id, member.user.username, 120);
+                    msg = `🧰 Mở Rương Kho Báu nhận được: **+${winGold.toLocaleString()} 🪙**, **+${winGem} 💎** và **+120 EXP**!`;
+                } else if (action === 'shop_buy_rod') {
+                    const cost = u.rodLevel * 300;
+                    if (u.gold < cost) return interaction.reply({ content: `❌ Cần **${cost.toLocaleString()} 🪙**!`, ephemeral: true });
+                    u.gold -= cost;
+                    u.rodLevel += 1;
+                    msg = `🎣 Nâng cấp thành công **Cần Câu +${u.rodLevel}**!`;
+                } else if (action === 'shop_buy_title') {
+                    if (u.gem < 20) return interaction.reply({ content: '❌ Cần **20 💎 Đá Quý**!', ephemeral: true });
+                    u.gem -= 20;
+                    u.title = 'Đại Gia Âm Nhạc';
+                    msg = '👑 Chúc mừng! Bạn đã sở hữu danh hiệu **[Đại Gia Âm Nhạc]**!';
+                }
+                saveDB();
+                const notice = new EmbedBuilder().setColor('#2ECC71').setDescription(msg);
+                await interaction.update({
+                    embeds: [buildShopEmbed(guildId, member), notice],
+                    components: buildShopButtons(member.id)
+                });
             }
         }
     }
 });
 
+// Lệnh gõ tắt bằng Prefix (!)
 client.on('messageCreate', async message => {
     if (message.author.bot || !message.guild || !message.content.startsWith(PREFIX)) return;
 
@@ -289,14 +597,20 @@ client.on('messageCreate', async message => {
 
     if (cmd === 'p' || cmd === 'play') {
         const voiceChannel = message.member.voice.channel;
-        if (!voiceChannel) return message.reply('🔊 Bạn cần vào một kênh thoại trước!');
+        if (!voiceChannel) return message.reply('🔊 Bạn cần vào kênh thoại trước!');
         const query = args.join(' ');
-        if (!query) return message.reply('⚠️ Hãy nhập tên bài hát hoặc link YouTube! Ví dụ: `!p Sơn Tùng MTP`');
+        if (!query) return message.reply('⚠️ Hãy nhập tên bài hát hoặc link YouTube! Ví dụ: `!p Lạc Trôi`');
         await playSong(message.guild, message.channel, voiceChannel, query, message.member);
     } else if (cmd === 'rpg' || cmd === 'game') {
         await message.reply({
             embeds: [buildProfileEmbed(message.guild.id, message.member)],
             components: buildUserGameRows(message.member.id)
+        });
+    } else if (cmd === 'boss') {
+        const boss = spawnBoss(message.guild.id);
+        await message.reply({
+            embeds: [buildBossEmbed(boss)],
+            components: [buildBossButton(false)]
         });
     } else if (cmd === 'tx' || cmd === 'taixiu') {
         const choice = args[0]?.toLowerCase();
@@ -305,6 +619,20 @@ client.on('messageCreate', async message => {
             return message.reply('⚠️ Cú pháp: `!tx <tai/xiu> <số_vàng>` (Ví dụ: `!tx tai 100`)');
         }
         await message.reply(playTaiXiu(message.guild.id, message.member, choice, bet));
+    } else if (cmd === 'bc' || cmd === 'baucua') {
+        const pick = args[0]?.toLowerCase();
+        const bet = parseInt(args[1], 10);
+        if (!pick || isNaN(bet)) {
+            return message.reply('⚠️ Cú pháp: `!bc <bau/cua/tom/ca/ga/nai> <số_vàng>` (Ví dụ: `!bc cua 100`)');
+        }
+        await message.reply(playBauCua(message.guild.id, message.member, pick, bet));
+    } else if (cmd === 'pvp') {
+        const opponent = message.mentions.members.first();
+        const bet = parseInt(args[1], 10);
+        if (!opponent || isNaN(bet)) {
+            return message.reply('⚠️ Cú pháp: `!pvp @nguoi_choi <số_vàng>` (Ví dụ: `!pvp @BanBe 100`)');
+        }
+        await message.reply(createPvpChallenge(message.guild.id, message.member, opponent, bet));
     } else if (cmd === 'top' || cmd === 'bxh') {
         await message.reply({ embeds: [buildLeaderboardEmbed(message.guild)] });
     } else if (cmd === 'help') {

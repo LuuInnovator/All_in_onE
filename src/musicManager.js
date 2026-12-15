@@ -13,17 +13,34 @@ const { addExp } = require('./database');
 
 const queues = new Map();
 
+const AUDIO_FILTERS = {
+    off: { label: '🎛️ Hiệu ứng: Tắt', args: [] },
+    bassboost: { label: '🔊 Bassboost', args: ['-af', 'bass=g=12:f=110:w=0.6'] },
+    nightcore: { label: '⚡ Nightcore', args: ['-af', 'asetrate=48000*1.2,aresample=48000,atempo=1.05'] },
+    vaporwave: { label: '🌊 Slowed/Reverb', args: ['-af', 'asetrate=48000*0.85,aresample=48000'] }
+};
+
 function getQueue(guildId) {
     return queues.get(guildId);
+}
+
+function killProcesses(queue) {
+    if (queue.ytProcess && !queue.ytProcess.killed) {
+        try { queue.ytProcess.kill('SIGKILL'); } catch (_) {}
+    }
+    if (queue.ffmpegProcess && !queue.ffmpegProcess.killed) {
+        try { queue.ffmpegProcess.kill('SIGKILL'); } catch (_) {}
+    }
+    queue.ytProcess = null;
+    queue.ffmpegProcess = null;
 }
 
 function cleanupQueue(guildId) {
     const queue = queues.get(guildId);
     if (!queue) return;
     if (queue.rewardInterval) clearInterval(queue.rewardInterval);
-    if (queue.ytProcess && !queue.ytProcess.killed) {
-        queue.ytProcess.kill('SIGKILL');
-    }
+    if (queue.emptyTimeout) clearTimeout(queue.emptyTimeout);
+    killProcesses(queue);
     try {
         if (queue.connection.state.status !== VoiceConnectionStatus.Destroyed) {
             queue.connection.destroy();
@@ -68,7 +85,7 @@ function fetchVideoInfo(query) {
                     title: video.title || 'Không rõ tên bài hát',
                     url: video.webpage_url || video.url,
                     duration: formatDuration(video.duration),
-                    thumbnail: video.thumbnail || '',
+                    thumbnail: video.thumbnail || ''
                 });
             } catch (e) {
                 reject(e);
@@ -77,13 +94,15 @@ function fetchVideoInfo(query) {
     });
 }
 
-function createMusicControlButtons(isPaused = false, loopMode = 'off') {
-    const loopLabel = loopMode === 'off' ? '🔁 Lặp: Tắt' : loopMode === 'song' ? '🔂 Lặp: 1 Bài' : '🔁 Lặp: Toàn bộ';
-    return new ActionRowBuilder().addComponents(
+function createMusicControlButtons(queue) {
+    const loopLabel = queue.loop === 'off' ? '🔁 Lặp: Tắt' : queue.loop === 'song' ? '🔂 Lặp: 1 Bài' : '🔁 Lặp: Toàn bộ';
+    const filterInfo = AUDIO_FILTERS[queue.filter] || AUDIO_FILTERS.off;
+
+    const row1 = new ActionRowBuilder().addComponents(
         new ButtonBuilder()
             .setCustomId('music_pause_resume')
-            .setLabel(isPaused ? '▶️ Tiếp tục' : '⏸️ Tạm dừng')
-            .setStyle(isPaused ? ButtonStyle.Success : ButtonStyle.Secondary),
+            .setLabel(queue.isPaused ? '▶️ Tiếp tục' : '⏸️ Tạm dừng')
+            .setStyle(queue.isPaused ? ButtonStyle.Success : ButtonStyle.Secondary),
         new ButtonBuilder()
             .setCustomId('music_skip')
             .setLabel('⏭️ Bỏ qua')
@@ -91,30 +110,51 @@ function createMusicControlButtons(isPaused = false, loopMode = 'off') {
         new ButtonBuilder()
             .setCustomId('music_loop')
             .setLabel(loopLabel)
-            .setStyle(loopMode === 'off' ? ButtonStyle.Secondary : ButtonStyle.Success),
+            .setStyle(queue.loop === 'off' ? ButtonStyle.Secondary : ButtonStyle.Success),
         new ButtonBuilder()
-            .setCustomId('music_queue')
-            .setLabel('📜 Hàng đợi')
+            .setCustomId('music_shuffle')
+            .setLabel('🔀 Trộn bài')
             .setStyle(ButtonStyle.Secondary),
         new ButtonBuilder()
             .setCustomId('music_stop')
-            .setLabel('⏹️ Dừng & Thoát')
+            .setLabel('⏹️ Dừng')
             .setStyle(ButtonStyle.Danger)
     );
+
+    const row2 = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId('music_vol_down')
+            .setLabel('🔉 -20%')
+            .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
+            .setCustomId('music_vol_up')
+            .setLabel('🔊 +20%')
+            .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
+            .setCustomId('music_filter')
+            .setLabel(filterInfo.label)
+            .setStyle(queue.filter === 'off' ? ButtonStyle.Secondary : ButtonStyle.Primary),
+        new ButtonBuilder()
+            .setCustomId('music_queue')
+            .setLabel(`📜 Hàng đợi (${queue.songs.length})`)
+            .setStyle(ButtonStyle.Secondary)
+    );
+
+    return [row1, row2];
 }
 
 function createNowPlayingEmbed(song, queue) {
     const embed = new EmbedBuilder()
         .setColor('#FF007F')
-        .setAuthor({ name: '🎶 TRÌNH PHÁT NHẠC ĐA NĂNG • ĐANG PHÁT' })
+        .setAuthor({ name: '🎶 TRÌNH PHÁT NHẠC PRO v2.0 • ĐANG PHÁT' })
         .setTitle(song.title)
         .setURL(song.url)
         .addFields(
             { name: '⏱️ Thời lượng', value: `\`${song.duration}\``, inline: true },
             { name: '👤 Yêu cầu bởi', value: `<@${song.requesterId}>`, inline: true },
-            { name: '📋 Trong hàng đợi', value: `\`${queue.songs.length} bài\``, inline: true }
+            { name: '🔊 Âm lượng / EQ', value: `\`${Math.round(queue.volume * 100)}%\` | \`${queue.filter.toUpperCase()}\``, inline: true }
         )
-        .setFooter({ text: '💡 Nghe nhạc trong kênh thoại sẽ tự động nhận +15 EXP & +25 Vàng mỗi phút!' })
+        .setFooter({ text: '💡 Nghe nhạc tự động nhận +15 EXP & +25 Vàng mỗi phút! Tự thoát nếu phòng trống 2 phút.' })
         .setTimestamp();
 
     if (song.thumbnail) embed.setThumbnail(song.thumbnail);
@@ -152,19 +192,39 @@ async function playSong(guild, textChannel, voiceChannel, query, member) {
             player,
             songs: [songInfo],
             loop: 'off',
+            filter: 'off',
+            volume: 1.0,
+            currentResource: null,
             isPaused: false,
             isProcessing: false,
             ytProcess: null,
+            ffmpegProcess: null,
             controlMessage: null,
-            rewardInterval: null
+            rewardInterval: null,
+            emptyTimeout: null
         };
 
-        // Cộng EXP & Vàng mỗi phút cho người đang nghe nhạc
+        // Cộng EXP & Vàng mỗi phút + kiểm tra phòng trống
         queue.rewardInterval = setInterval(() => {
             const currentChannel = guild.channels.cache.get(queue.voiceChannel.id);
-            if (!currentChannel) return;
+            if (!currentChannel) return cleanupQueue(guild.id);
+
             const members = currentChannel.members.filter(m => !m.user.bot);
-            if (members.size === 0) return;
+            if (members.size === 0) {
+                if (!queue.emptyTimeout) {
+                    queue.emptyTimeout = setTimeout(() => {
+                        const recheck = guild.channels.cache.get(queue.voiceChannel.id);
+                        if (!recheck || recheck.members.filter(m => !m.user.bot).size === 0) {
+                            textChannel.send('💤 Kênh thoại trống người quá 2 phút, bot tự động rời phòng để tiết kiệm năng lượng!');
+                            cleanupQueue(guild.id);
+                        }
+                    }, 120000);
+                }
+                return;
+            } else if (queue.emptyTimeout) {
+                clearTimeout(queue.emptyTimeout);
+                queue.emptyTimeout = null;
+            }
 
             members.forEach(m => {
                 const { user } = addExp(guild.id, m.id, m.user.username, 15);
@@ -227,7 +287,7 @@ async function playSong(guild, textChannel, voiceChannel, query, member) {
     }
 }
 
-async function processQueue(guildId) {
+async function processQueue(guildId, isFilterReload = false) {
     const queue = queues.get(guildId);
     if (!queue || queue.songs.length === 0 || queue.isProcessing) return;
 
@@ -235,9 +295,7 @@ async function processQueue(guildId) {
     const song = queue.songs[0];
 
     try {
-        if (queue.ytProcess && !queue.ytProcess.killed) {
-            queue.ytProcess.kill('SIGKILL');
-        }
+        killProcesses(queue);
 
         const ytProcess = spawn('yt-dlp', [
             song.url,
@@ -248,23 +306,46 @@ async function processQueue(guildId) {
             '--no-warnings'
         ], { stdio: ['ignore', 'pipe', 'ignore'] });
 
-        queue.ytProcess = ytProcess;
+        const filterArgs = (AUDIO_FILTERS[queue.filter] || AUDIO_FILTERS.off).args;
+        const ffmpegProcess = spawn('ffmpeg', [
+            '-i', 'pipe:0',
+            ...filterArgs,
+            '-f', 's16le',
+            '-ar', '48000',
+            '-ac', '2',
+            '-loglevel', 'quiet',
+            'pipe:1'
+        ], { stdio: ['pipe', 'pipe', 'ignore'] });
 
-        const resource = createAudioResource(ytProcess.stdout, {
-            inputType: StreamType.Arbitrary
+        ytProcess.stdout.pipe(ffmpegProcess.stdin);
+        ytProcess.stdout.on('error', () => {});
+        ffmpegProcess.stdin.on('error', () => {});
+
+        queue.ytProcess = ytProcess;
+        queue.ffmpegProcess = ffmpegProcess;
+
+        const resource = createAudioResource(ffmpegProcess.stdout, {
+            inputType: StreamType.Raw,
+            inlineVolume: true
         });
+        resource.volume.setVolume(queue.volume);
+        queue.currentResource = resource;
 
         queue.player.play(resource);
         queue.isPaused = false;
         queue.isProcessing = false;
 
         const embed = createNowPlayingEmbed(song, queue);
-        const row = createMusicControlButtons(false, queue.loop);
+        const rows = createMusicControlButtons(queue);
 
-        if (queue.controlMessage) {
-            await queue.controlMessage.delete().catch(() => {});
+        if (!isFilterReload) {
+            if (queue.controlMessage) {
+                await queue.controlMessage.delete().catch(() => {});
+            }
+            queue.controlMessage = await queue.textChannel.send({ embeds: [embed], components: rows });
+        } else if (queue.controlMessage) {
+            await queue.controlMessage.edit({ embeds: [embed], components: rows }).catch(() => {});
         }
-        queue.controlMessage = await queue.textChannel.send({ embeds: [embed], components: [row] });
     } catch (err) {
         console.error('Lỗi stream bài hát:', err);
         queue.isProcessing = false;
@@ -275,4 +356,12 @@ async function processQueue(guildId) {
     }
 }
 
-module.exports = { playSong, getQueue, cleanupQueue, createMusicControlButtons, createNowPlayingEmbed };
+module.exports = {
+    playSong,
+    getQueue,
+    cleanupQueue,
+    processQueue,
+    createMusicControlButtons,
+    createNowPlayingEmbed,
+    AUDIO_FILTERS
+};
