@@ -197,6 +197,7 @@ async function playSong(guild, textChannel, voiceChannel, query, member) {
             currentResource: null,
             isPaused: false,
             isProcessing: false,
+            ignoreNextIdle: false,
             ytProcess: null,
             ffmpegProcess: null,
             controlMessage: null,
@@ -204,7 +205,6 @@ async function playSong(guild, textChannel, voiceChannel, query, member) {
             emptyTimeout: null
         };
 
-        // Cộng EXP & Vàng mỗi phút + kiểm tra phòng trống
         queue.rewardInterval = setInterval(() => {
             const currentChannel = guild.channels.cache.get(queue.voiceChannel.id);
             if (!currentChannel) return cleanupQueue(guild.id);
@@ -238,6 +238,11 @@ async function playSong(guild, textChannel, voiceChannel, query, member) {
         player.on(AudioPlayerStatus.Idle, () => {
             const currentQueue = queues.get(guild.id);
             if (!currentQueue || currentQueue.isProcessing) return;
+
+            if (currentQueue.ignoreNextIdle) {
+                currentQueue.ignoreNextIdle = false;
+                return;
+            }
 
             const finishedSong = currentQueue.songs[0];
             if (currentQueue.loop === 'song' && finishedSong) {
@@ -292,6 +297,7 @@ async function processQueue(guildId, isFilterReload = false) {
     if (!queue || queue.songs.length === 0 || queue.isProcessing) return;
 
     queue.isProcessing = true;
+    if (isFilterReload) queue.ignoreNextIdle = true;
     const song = queue.songs[0];
 
     try {
@@ -334,6 +340,7 @@ async function processQueue(guildId, isFilterReload = false) {
         queue.player.play(resource);
         queue.isPaused = false;
         queue.isProcessing = false;
+        queue.ignoreNextIdle = false;
 
         const embed = createNowPlayingEmbed(song, queue);
         const rows = createMusicControlButtons(queue);
@@ -349,6 +356,7 @@ async function processQueue(guildId, isFilterReload = false) {
     } catch (err) {
         console.error('Lỗi stream bài hát:', err);
         queue.isProcessing = false;
+        queue.ignoreNextIdle = false;
         queue.textChannel.send(`❌ Không thể phát bài **${song.title}**, đang chuyển bài tiếp theo...`);
         queue.songs.shift();
         if (queue.songs.length > 0) processQueue(guildId);
