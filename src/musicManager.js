@@ -1,3 +1,5 @@
+const fs = require('fs');
+const path = require('path');
 const {
     joinVoiceChannel,
     createAudioPlayer,
@@ -20,8 +22,9 @@ const {
 
 const queues = new Map();
 
+const COOKIES_PATH = path.resolve(process.cwd(), 'cookies.txt');
 const PRIMARY_EXTRACTOR_ARGS = 'youtube:player_client=default,web_safari,mweb';
-const FALLBACK_EXTRACTOR_ARGS = 'youtube:player_client=web,tv_embedded';
+const FALLBACK_EXTRACTOR_ARGS = 'youtube:player_client=mweb,ios';
 
 const AUDIO_FILTERS = {
     off: { label: '🎛️ EQ: Tắt', speed: 1.0, args: [] },
@@ -30,6 +33,13 @@ const AUDIO_FILTERS = {
     vaporwave: { label: '🌊 Slowed', speed: 0.85, args: ['-af', 'asetrate=48000*0.85,aresample=48000'] },
     audio8d: { label: '🌀 8D Audio', speed: 1.0, args: ['-af', 'apulsator=hz=0.125'] }
 };
+
+function getCookieArgs() {
+    if (fs.existsSync(COOKIES_PATH)) {
+        return ['--cookies', COOKIES_PATH];
+    }
+    return [];
+}
 
 function getQueue(guildId) {
     return queues.get(guildId);
@@ -137,6 +147,7 @@ function runFetchTracksOnce(query, customSearchPrefix = 'ytsearch1', useFallback
 
         const args = [
             searchArg,
+            ...getCookieArgs(),
             '--extractor-args', useFallback ? FALLBACK_EXTRACTOR_ARGS : PRIMARY_EXTRACTOR_ARGS,
             '--skip-download',
             '--force-ipv4',
@@ -296,7 +307,7 @@ function createNowPlayingEmbed(song, queue) {
 
     const embed = new EmbedBuilder()
         .setColor('#FF007F')
-        .setAuthor({ name: `🎶 TRÌNH PHÁT NHẠC PRO v6.3 • ${statusText}` })
+        .setAuthor({ name: `🎶 TRÌNH PHÁT NHẠC PRO v6.4 • ${statusText}` })
         .setTitle((song.title || 'Bài hát').slice(0, 250))
         .setURL(song.url)
         .setDescription(`${timeline}`)
@@ -586,8 +597,9 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
 
         const ytProcess = spawn('yt-dlp', [
             song.url,
+            ...getCookieArgs(),
             '--extractor-args', clientSelector,
-            '--format', 'ba/b',
+            '--format', 'bestaudio/best',
             '-o', '-',
             '--no-part',
             '--force-ipv4',
