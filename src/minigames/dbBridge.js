@@ -15,7 +15,7 @@ function rewardPlayer(guildId, userId, username, { gold = 0, exp = 0 } = {}) {
     const user = res?.user || {};
     user.gold = Math.max(0, Math.floor((Number(user.gold) || 0) + safeGold));
     if (typeof db.saveDB === 'function') db.saveDB();
-    return { user, goldDelta: safeGold, expDelta: safeExp };
+    return { user };
 }
 
 function spendGold(guildId, userId, username, amount) {

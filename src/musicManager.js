@@ -83,8 +83,15 @@ async function jumpToSong(guildId, indexOneBased) {
         return { error: '⏳ Bot đang xử lý luồng âm thanh, vui lòng chờ giây lát!' };
     }
 
+    const previousSong = queue.songs[0];
     const [targetSong] = queue.songs.splice(idx, 1);
     queue.songs[0] = targetSong;
+
+    // Bảo toàn bài đang nghe dở nếu đang bật Lặp toàn bộ hàng đợi
+    if (queue.loop === 'queue' && previousSong) {
+        queue.songs.push(previousSong);
+    }
+
     await processQueue(guildId, null);
     return { ok: true, song: targetSong };
 }
@@ -293,8 +300,7 @@ async function enqueuePrebuiltSongs(guild, textChannel, voiceChannel, songList, 
     const formatted = songList.map(s => ({
         ...s,
         source: s.source || detectSourceType(s.url),
-        requesterId: member.id,
-        retryCount: 0
+        requesterId: member.id
     }));
     let queue = queues.get(guild.id);
 
@@ -346,7 +352,6 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
         lastEmbedEditAt: 0,
         reloadDebounceTimer: null,
         prefetchTimer: null,
-        filterLockUntil: 0,
         playGeneration: 0,
         activeGeneration: 0,
         skipping: false,
@@ -456,9 +461,8 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
             currentQueue.skipping = false;
             currentQueue.songs.shift();
         } else if (currentQueue.loop === 'song' && finishedSong) {
-            finishedSong.retryCount = 0;
+            // Giữ nguyên bài đầu hàng đợi
         } else if (currentQueue.loop === 'queue' && finishedSong) {
-            finishedSong.retryCount = 0;
             currentQueue.songs.shift();
             currentQueue.songs.push(finishedSong);
         } else {
@@ -525,7 +529,7 @@ async function playSong(guild, textChannel, voiceChannel, query, member) {
     let tracks;
     try {
         const rawTracks = await fetchTracks(query);
-        tracks = rawTracks.map(t => ({ ...t, requesterId: member.id, retryCount: 0 }));
+        tracks = rawTracks.map(t => ({ ...t, requesterId: member.id }));
     } catch (err) {
         console.error('Lỗi tìm nhạc:', err.message);
         return textChannel.send('❌ Không tìm thấy bài hát trên các nguồn nhạc. Hãy thử từ khóa khác hoặc dán link SoundCloud!');
@@ -569,6 +573,7 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
     const seekSec = isReload ? Math.max(0, Math.floor(reloadSeekSeconds)) : 0;
     const canSeek = seekSec > 0 && (!song.durationSeconds || seekSec < song.durationSeconds - 2);
     const effectiveSeek = canSeek ? seekSec : 0;
+    const keepPaused = isReload && queue.isPaused;
 
     queue.isProcessing = true;
     queue.playGeneration += 1;
@@ -633,8 +638,7 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
                         song = {
                             ...scTracks[0],
                             source: 'SoundCloud',
-                            requesterId: song.requesterId,
-                            retryCount: 1
+                            requesterId: song.requesterId
                         };
                         queue.songs[0] = song;
                         if (song.streamUrl) {
@@ -664,25 +668,21 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
         });
         resource.generation = thisGeneration;
 
-        resource.volume = {
-            setVolume(newVol) {
-                queue.volume = newVol;
-                scheduleAudioReload(guildId);
-            }
-        };
-
         queue.ytProcess = streamHandle.ytProcess;
         queue.ffmpegProcess = streamHandle.ffmpegProcess;
         queue.currentResource = resource;
         queue.speedRate = selectedFilter.speed || 1.0;
         queue.seekOffsetSeconds = effectiveSeek;
         queue.startedAt = Date.now();
-        queue.pausedAt = 0;
+        queue.pausedAt = keepPaused ? Date.now() : 0;
         queue.pausedDuration = 0;
-        queue.isPaused = false;
+        queue.isPaused = keepPaused;
         queue.activeGeneration = thisGeneration;
 
         queue.player.play(resource);
+        if (keepPaused) {
+            queue.player.pause();
+        }
         queue.isProcessing = false;
 
         if (isReload) {
@@ -750,6 +750,16 @@ async function handleMusicExtraInteraction(interaction) {
         return true;
     }
 
+    // Yêu cầu phải ở chung kênh thoại với bot mới được chỉnh hàng đợi / 24-7 / hẹn giờ
+    const memberVoiceId = interaction.member?.voice?.channelId;
+    if (!memberVoiceId || memberVoiceId !== queue.voiceChannel.id) {
+        await interaction.reply({
+            content: '🎧 Bạn phải vào chung kênh thoại với bot mới có thể điều khiển tính năng này!',
+            ephemeral: true
+        }).catch(() => {});
+        return true;
+    }
+
     if (id === 'music_jump_select') {
         const targetIndex = Number(interaction.values?.[0]);
         const res = await jumpToSong(interaction.guildId, targetIndex);
@@ -814,6 +824,7 @@ module.exports = {
     toggle247,
     setSleepTimer,
     shuffleQueue,
+    scheduleAudioReload,
     killProcesses,
     cleanupQueue,
     cleanupAllQueues,

@@ -46,9 +46,13 @@ function selectBestTrackFromEntries(tracks, wantSingle) {
     if (!Array.isArray(tracks) || !tracks.length) return [];
     if (!wantSingle) return tracks;
 
-    // Tránh chọn nhầm bản nghe thử 30s (Go+ preview) trên SoundCloud nếu có bản full
-    const fullTrack = tracks.find(t => t.durationSeconds > 40);
-    return [fullTrack || tracks[0]];
+    // Chỉ bỏ qua đúng khoảng 28-33s (bản nghe thử 30s của SoundCloud Go+) nếu có bản đầy đủ
+    const first = tracks[0];
+    if (first.source === 'SoundCloud' && first.durationSeconds >= 28 && first.durationSeconds <= 33) {
+        const fullTrack = tracks.find(t => t.durationSeconds > 35);
+        if (fullTrack) return [fullTrack];
+    }
+    return [first];
 }
 
 function runFetchTracksOnce(query, customSearchPrefix = 'scsearch5', useFallbackClient = false, wantSingle = false) {

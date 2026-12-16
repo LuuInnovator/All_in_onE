@@ -2,6 +2,7 @@ const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('
 const { spendGold, rewardPlayer, getPlayerProfile } = require('./dbBridge');
 
 const activeGames = new Map();
+const GAME_TTL_MS = 5 * 60 * 1000;
 
 const SUITS = ['♠️', '♥️', '♦️', '♣️'];
 const RANKS = [
@@ -19,6 +20,15 @@ const RANKS = [
     { name: 'Q', value: 10 },
     { name: 'K', value: 10 }
 ];
+
+function cleanupExpiredGames() {
+    const now = Date.now();
+    for (const [uid, g] of activeGames.entries()) {
+        if (now - g.createdAt > GAME_TTL_MS) {
+            activeGames.delete(uid);
+        }
+    }
+}
 
 function buildDeck() {
     const deck = [];
@@ -64,7 +74,7 @@ function renderBlackjackPayload(game, finishedText = null, color = '#FFD54F') {
     const isDone = Boolean(finishedText);
 
     const dealerScoreText = isDone
-        ? (dealerEval.isXiBang ? 'XÌ BÀNG' : dealerEval.isXiDach ? 'XÌ DÁCH' : `${dealerEval.total} điểm`)
+        ? (dealerEval.isXiBang ? 'XÌ BÀNG' : dealerEval.isXiDach ? 'XÌ DÁCH' : dealerEval.isNguLinh ? `NGŨ LINH (${dealerEval.total}đ)` : `${dealerEval.total} điểm`)
         : '? điểm';
 
     const playerScoreText = playerEval.isXiBang
@@ -99,7 +109,7 @@ function renderBlackjackPayload(game, finishedText = null, color = '#FFD54F') {
                 .setLabel(`🔄 Chơi tiếp (${game.baseBet.toLocaleString()} Vàng)`)
                 .setStyle(ButtonStyle.Success),
             new ButtonBuilder()
-                .setCustomId('mg_hub_home')
+                .setCustomId(`mg_hub_home_${game.baseBet}`)
                 .setLabel('🕹️ Menu Mini-Game')
                 .setStyle(ButtonStyle.Secondary)
         );
@@ -150,18 +160,52 @@ function settleGame(game) {
     let statusMsg = '';
     let color = '#FFD54F';
 
-    if (p.isXiBang && !d.isXiBang) {
+    if (p.isXiBang && d.isXiBang) {
+        multiplier = 1.0;
+        statusMsg = '🤝 **CÙNG XÌ BÀNG!** Hoàn lại tiền cược.';
+        color = '#40C4FF';
+    } else if (p.isXiBang) {
         multiplier = 2.5;
         statusMsg = '🔥 **XÌ BÀNG!** Thắng lớn x2.5 tiền cược!';
         color = '#00E676';
-    } else if (p.isXiDach && !d.isXiBang && !d.isXiDach) {
+    } else if (d.isXiBang) {
+        multiplier = 0;
+        statusMsg = `😢 **Nhà Cái XÌ BÀNG!** Mất **${game.bet.toLocaleString()} Vàng**.`;
+        color = '#FF5252';
+    } else if (p.isXiDach && d.isXiDach) {
+        multiplier = 1.0;
+        statusMsg = '🤝 **CÙNG XÌ DÁCH!** Hoàn lại tiền cược.';
+        color = '#40C4FF';
+    } else if (p.isXiDach) {
         multiplier = 2.2;
         statusMsg = '⚡ **XÌ DÁCH!** Thắng thưởng x2.2 tiền cược!';
         color = '#00E676';
-    } else if (p.isNguLinh && !d.isXiBang && !d.isXiDach && (!d.isNguLinh || p.total < d.total)) {
+    } else if (d.isXiDach) {
+        multiplier = 0;
+        statusMsg = `😢 **Nhà Cái XÌ DÁCH!** Mất **${game.bet.toLocaleString()} Vàng**.`;
+        color = '#FF5252';
+    } else if (p.isNguLinh && d.isNguLinh) {
+        if (p.total < d.total) {
+            multiplier = 2.2;
+            statusMsg = `🌟 **NGŨ LINH (${p.total}đ vs ${d.total}đ)!** Ít điểm hơn nên bạn thắng x2.2!`;
+            color = '#00E676';
+        } else if (p.total === d.total) {
+            multiplier = 1.0;
+            statusMsg = `🤝 **HÒA NGŨ LINH (${p.total}đ)!** Hoàn lại tiền cược.`;
+            color = '#40C4FF';
+        } else {
+            multiplier = 0;
+            statusMsg = `😢 **THUA NGŨ LINH (${p.total}đ vs ${d.total}đ)!** Nhà cái ít điểm hơn.`;
+            color = '#FF5252';
+        }
+    } else if (p.isNguLinh) {
         multiplier = 2.2;
         statusMsg = '🌟 **NGŨ LINH!** 5 lá không quắc, thắng x2.2!';
         color = '#00E676';
+    } else if (d.isNguLinh) {
+        multiplier = 0;
+        statusMsg = `😢 **Nhà Cái NGŨ LINH (${d.total}đ)!** Mất **${game.bet.toLocaleString()} Vàng**.`;
+        color = '#FF5252';
     } else if (d.total > 21) {
         multiplier = 2.0;
         statusMsg = `🎉 **Nhà Cái QUẮC (${d.total}đ)!** Bạn thắng trọn!`;
@@ -198,11 +242,12 @@ function settleGame(game) {
 }
 
 function startBlackjackGame(interaction, betAmount = 200) {
+    cleanupExpiredGames();
     const cleanBet = Math.max(50, Math.min(50000, Math.floor(Number(betAmount) || 200)));
     const spend = spendGold(interaction.guildId, interaction.user.id, interaction.user.username, cleanBet);
     if (!spend.ok) {
         return {
-            error: `❌ Bạn không đủ Vàng để cược **${cleanBet.toLocaleString()} Vàng** (Hiện có: **${spend.balance.toLocaleString()} Vàng**). Hãy nghe nhạc hoặc chơi Đoán Bài Hát để kiếm thêm Vàng!`
+            error: `❌ Bạn không đủ Vàng để cược **${cleanBet.toLocaleString()} Vàng** (Hiện có: **${spend.balance.toLocaleString()} Vàng**).`
         };
     }
 
@@ -247,7 +292,7 @@ async function handleBlackjackButton(interaction) {
 
     const game = activeGames.get(interaction.user.id);
     if (!game) {
-        await interaction.reply({ content: '⚠️ Ván bài này không phải của bạn hoặc đã kết thúc!', ephemeral: true }).catch(() => {});
+        await interaction.reply({ content: '⚠️ Ván bài này không phải của bạn hoặc đã hết hạn!', ephemeral: true }).catch(() => {});
         return true;
     }
 

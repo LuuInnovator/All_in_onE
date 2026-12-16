@@ -6,85 +6,200 @@ const {
     ButtonStyle
 } = require('discord.js');
 const { getPlayerProfile } = require('./minigames/dbBridge');
-const { startGuessSongGame, handleGuessSongButton } = require('./minigames/guessSong');
+const { openTaiXiuBoard, playTaiXiuRound, handleTaiXiuButton } = require('./minigames/taixiu');
+const { normalizeMascotKey, openBauCuaBoard, playBauCuaRound, handleBauCuaButton } = require('./minigames/baucua');
+const { openPvpOpponentPicker, createPvpChallenge, handlePvpInteraction } = require('./minigames/rpsPvp');
+const { prepareGuessSongGame, handleGuessSongButton } = require('./minigames/guessSong');
 const { startBlackjackGame, handleBlackjackButton } = require('./minigames/blackjack');
-const { startBossRaid, handleBossRaidButton } = require('./minigames/bossRaid');
-const { openFortuneGame, handleFortuneButton } = require('./minigames/wheel');
+const { startMinesGame, handleMinesButton } = require('./minigames/mines');
+const { startHigherLowerGame, handleHigherLowerButton } = require('./minigames/higherLower');
+const { prepareRouletteLobby, handleRouletteButton } = require('./minigames/russianRoulette');
+const { prepareWordScrambleGame, handleWordScrambleButton } = require('./minigames/wordScramble');
 
 const minigameCommandData = new SlashCommandBuilder()
     .setName('minigame')
-    .setDescription('🕹️ Mở khu vui chơi Mini-Game kiếm Vàng & EXP!')
+    .setDescription('🕹️ Mở khu vui chơi 9 Mini-Game kiếm Vàng & EXP!')
     .addStringOption(opt =>
         opt.setName('tro_choi')
             .setDescription('Chọn nhanh trò chơi muốn mở')
             .setRequired(false)
             .addChoices(
+                { name: '🎲 Tài Xỉu', value: 'taixiu' },
+                { name: '🍐 Bầu Cua', value: 'baucua' },
+                { name: '✂️ Oẳn Tù Tì PvP', value: 'pvp' },
                 { name: '🎵 Đoán Tên Bài Hát / Ca Sĩ', value: 'quiz' },
+                { name: '🔤 Giải Mã Từ Khóa', value: 'word' },
                 { name: '🃏 Xì Dách Hoàng Gia', value: 'blackjack' },
-                { name: '🐉 Săn Boss Âm Nhạc (Co-op)', value: 'raid' },
-                { name: '🎰 Tài Xỉu & Vòng Quay', value: 'fortune' }
+                { name: '💣 Dò Mìn Kho Báu', value: 'mines' },
+                { name: '📈 Cao Hay Thấp (Hi-Lo)', value: 'hilo' },
+                { name: '🔫 Cò Quay Sinh Tử', value: 'roulette' }
             )
     )
     .addIntegerOption(opt =>
         opt.setName('cuoc')
             .setDescription('Số Vàng đặt cược (mặc định 200 Vàng)')
-            .setMinValue(50)
+            .setMinValue(10)
             .setMaxValue(50000)
             .setRequired(false)
     );
 
 function createArcadeHubPayload(guildId, userId, username, bet = 200) {
     const user = getPlayerProfile(guildId, userId, username);
-    const cleanBet = Math.max(50, Math.min(50000, Math.floor(Number(bet) || 200)));
+    const cleanBet = Math.max(20, Math.min(50000, Math.floor(Number(bet) || 200)));
 
     const embed = new EmbedBuilder()
         .setColor('#00E5FF')
-        .setTitle('🕹️ TRUNG TÂM MINI-GAME & GIẢI TRÍ ALL-IN-ONE')
+        .setTitle('🕹️ TRUNG TÂM 9 MINI-GAME ALL-IN-ONE')
         .setDescription(
-            `Chào mừng <@${userId}> đến với khu giải trí kiếm Vàng & EXP!\n` +
-            `💰 Số dư hiện tại: **${user.gold.toLocaleString()} Vàng** • Cấp độ: **Lv.${user.level}**\n\n` +
-            `1️⃣ **🎵 Đoán Bài Hát:** Miễn phí vé vào — đoán đúng nhận tới **350 Vàng**.\n` +
-            `2️⃣ **🃏 Xì Dách Hoàng Gia:** Cược **${cleanBet.toLocaleString()} Vàng** — Xì Bàng ăn **x2.5**.\n` +
-            `3️⃣ **🐉 Săn Boss Ma Âm:** Miễn phí — cả server hợp lực đánh Boss chia kho báu.\n` +
-            `4️⃣ **🎰 Tài Xỉu & Vòng Quay:** Cược **${cleanBet.toLocaleString()} Vàng** — nổ hũ tới **x4.0**.`
+            `Chào mừng <@${userId}> • Số dư: **${user.gold.toLocaleString()} Vàng** • Cấp độ: **Lv.${user.level}**\n` +
+            `💵 Mức cược đang chọn: **${cleanBet.toLocaleString()} Vàng**\n\n` +
+            `**🎲 Dân gian & PvP:**\n` +
+            `• **🎲 Tài Xỉu** (\`/taixiu\`): Tài (11-18) / Xỉu (3-10) ăn **x2.0**.\n` +
+            `• **🍐 Bầu Cua** (\`/baucua\`): Trúng 1/2/3 linh vật ăn **x2 / x3 / x4**.\n` +
+            `• **✂️ Oẳn Tù Tì PvP** (\`/pvp\`): Thách đấu người chơi khác ăn trọn quỹ.\n\n` +
+            `**🆓 Đấu trí miễn phí:**\n` +
+            `• **🎵 Đoán Bài Hát:** Thưởng tới **350 Vàng** • **🔤 Giải Mã Từ:** Thưởng tới **280 Vàng**.\n\n` +
+            `**💰 Sòng bài & Mạo hiểm:**\n` +
+            `• **🃏 Xì Dách** (x2.5) • **💣 Dò Mìn** (tới x38) • **📈 Cao Thấp** • **🔫 Cò Quay (Solo/Phòng)**.`
         )
-        .setFooter({ text: 'Bấm một nút bên dưới để bắt đầu ngay!' });
+        .setFooter({ text: 'Bấm chọn trò chơi bên dưới hoặc đổi mức cược ở hàng nút cuối!' });
 
-    const row = new ActionRowBuilder().addComponents(
+    const row1 = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId(`mg_hub_tx_${cleanBet}`)
+            .setLabel('🎲 Tài Xỉu')
+            .setStyle(ButtonStyle.Danger),
+        new ButtonBuilder()
+            .setCustomId(`mg_hub_bc_${cleanBet}`)
+            .setLabel('🍐 Bầu Cua')
+            .setStyle(ButtonStyle.Success),
+        new ButtonBuilder()
+            .setCustomId(`mg_hub_pvp_${cleanBet}`)
+            .setLabel('✂️ PvP Oẳn Tù Tì')
+            .setStyle(ButtonStyle.Primary)
+    );
+
+    const row2 = new ActionRowBuilder().addComponents(
         new ButtonBuilder()
             .setCustomId('mg_hub_quiz')
-            .setLabel('🎵 Đoán Bài Hát')
+            .setLabel('🎵 Đoán Nhạc')
+            .setStyle(ButtonStyle.Primary),
+        new ButtonBuilder()
+            .setCustomId('mg_hub_word')
+            .setLabel('🔤 Giải Mã Từ')
             .setStyle(ButtonStyle.Primary),
         new ButtonBuilder()
             .setCustomId(`mg_hub_bj_${cleanBet}`)
             .setLabel('🃏 Xì Dách')
-            .setStyle(ButtonStyle.Success),
-        new ButtonBuilder()
-            .setCustomId('mg_hub_raid')
-            .setLabel('🐉 Săn Boss')
-            .setStyle(ButtonStyle.Danger),
-        new ButtonBuilder()
-            .setCustomId(`mg_hub_fortune_${cleanBet}`)
-            .setLabel('🎰 Tài Xỉu / Quay')
-            .setStyle(ButtonStyle.Secondary)
+            .setStyle(ButtonStyle.Success)
     );
 
-    return { embeds: [embed], components: [row] };
+    const row3 = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId(`mg_hub_mine_${cleanBet}`)
+            .setLabel('💣 Dò Mìn')
+            .setStyle(ButtonStyle.Success),
+        new ButtonBuilder()
+            .setCustomId(`mg_hub_hilo_${cleanBet}`)
+            .setLabel('📈 Cao Thấp')
+            .setStyle(ButtonStyle.Success),
+        new ButtonBuilder()
+            .setCustomId(`mg_hub_rr_${cleanBet}`)
+            .setLabel('🔫 Cò Quay')
+            .setStyle(ButtonStyle.Danger)
+    );
+
+    const row4 = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId('mg_hub_bet_200')
+            .setLabel('🪙 Cược 200')
+            .setStyle(cleanBet === 200 ? ButtonStyle.Primary : ButtonStyle.Secondary),
+        new ButtonBuilder()
+            .setCustomId('mg_hub_bet_1000')
+            .setLabel('🪙 Cược 1,000')
+            .setStyle(cleanBet === 1000 ? ButtonStyle.Primary : ButtonStyle.Secondary),
+        new ButtonBuilder()
+            .setCustomId('mg_hub_bet_5000')
+            .setLabel('💎 Cược 5,000')
+            .setStyle(cleanBet === 5000 ? ButtonStyle.Primary : ButtonStyle.Secondary)
+    );
+
+    return { embeds: [embed], components: [row1, row2, row3, row4] };
 }
 
 async function handleMinigameCommand(interaction) {
+    if (!interaction.guildId) {
+        return interaction.reply({ content: '❌ Lệnh mini-game chỉ sử dụng được trong máy chủ!', ephemeral: true });
+    }
+
+    const cmd = interaction.commandName;
+
+    if (cmd === 'taixiu') {
+        const cua = interaction.options.getString('cua');
+        const tien = interaction.options.getInteger('tien_cuoc');
+        const payload = playTaiXiuRound(interaction.guildId, interaction.user.id, interaction.user.username, cua, tien);
+        if (payload.error) return interaction.reply({ content: payload.error, ephemeral: true });
+        return interaction.reply(payload);
+    }
+
+    if (cmd === 'baucua') {
+        const linhVat = interaction.options.getString('linh_vat');
+        const tien = interaction.options.getInteger('tien_cuoc');
+        const payload = playBauCuaRound(interaction.guildId, interaction.user.id, interaction.user.username, linhVat, tien);
+        if (payload.error) return interaction.reply({ content: payload.error, ephemeral: true });
+        return interaction.reply(payload);
+    }
+
+    if (cmd === 'pvp') {
+        const doiThu = interaction.options.getUser('doi_thu');
+        const tien = interaction.options.getInteger('tien_cuoc');
+        const res = createPvpChallenge(interaction.guildId, interaction.user, doiThu, tien);
+        if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+        await interaction.reply(res.payload);
+        res.commit(data => interaction.editReply(data));
+        return;
+    }
+
     const choice = interaction.options?.getString('tro_choi') || '';
     const bet = interaction.options?.getInteger('cuoc') || 200;
 
-    let payload;
     if (choice === 'quiz') {
-        payload = startGuessSongGame(interaction);
+        const res = prepareGuessSongGame(interaction.channelId);
+        if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+        await interaction.reply(res.payload);
+        res.commit(data => interaction.editReply(data));
+        return;
+    }
+
+    if (choice === 'word') {
+        const res = prepareWordScrambleGame(interaction.channelId);
+        if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+        await interaction.reply(res.payload);
+        res.commit(data => interaction.editReply(data));
+        return;
+    }
+
+    if (choice === 'roulette') {
+        const res = prepareRouletteLobby(interaction, bet);
+        if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+        await interaction.reply(res.payload);
+        res.commit(data => interaction.editReply(data));
+        return;
+    }
+
+    let payload;
+    if (choice === 'taixiu') {
+        payload = openTaiXiuBoard(interaction.guildId, interaction.user.id, interaction.user.username, bet);
+    } else if (choice === 'baucua') {
+        payload = openBauCuaBoard(interaction.guildId, interaction.user.id, interaction.user.username, bet);
+    } else if (choice === 'pvp') {
+        payload = openPvpOpponentPicker(interaction.guildId, interaction.user.id, interaction.user.username, bet);
     } else if (choice === 'blackjack') {
         payload = startBlackjackGame(interaction, bet);
-    } else if (choice === 'raid') {
-        payload = startBossRaid(interaction);
-    } else if (choice === 'fortune') {
-        payload = openFortuneGame(interaction, bet);
+    } else if (choice === 'mines') {
+        payload = startMinesGame(interaction, bet);
+    } else if (choice === 'hilo') {
+        payload = startHigherLowerGame(interaction, bet);
     } else {
         payload = createArcadeHubPayload(interaction.guildId, interaction.user.id, interaction.user.username, bet);
     }
@@ -98,6 +213,59 @@ async function handleMinigameCommand(interaction) {
 async function handleMinigameMessage(message) {
     if (!message || message.author?.bot || !message.guild) return false;
     const content = String(message.content || '').trim();
+
+    // 1. !taixiu / !tx
+    const txMatch = content.match(/^!(?:taixiu|tx)(?:\s+(tai|xiu|tài|xỉu))?(?:\s+(\d+))?$/i);
+    if (txMatch) {
+        const rawSide = (txMatch[1] || '').toLowerCase();
+        const bet = Number(txMatch[2]) || 200;
+        if (!rawSide) {
+            await message.channel.send(openTaiXiuBoard(message.guild.id, message.author.id, message.author.username, bet)).catch(() => {});
+            return true;
+        }
+        const side = rawSide.startsWith('t') ? 'tai' : 'xiu';
+        const payload = playTaiXiuRound(message.guild.id, message.author.id, message.author.username, side, bet);
+        if (payload.error) await message.reply(payload.error).catch(() => {});
+        else await message.channel.send(payload).catch(() => {});
+        return true;
+    }
+
+    // 2. !baucua / !bc
+    const bcMatch = content.match(/^!(?:baucua|bc)(?:\s+(\S+))?(?:\s+(\d+))?$/i);
+    if (bcMatch) {
+        const rawMascot = bcMatch[1] || '';
+        const bet = Number(bcMatch[2]) || 200;
+        if (!rawMascot) {
+            await message.channel.send(openBauCuaBoard(message.guild.id, message.author.id, message.author.username, bet)).catch(() => {});
+            return true;
+        }
+        const mascot = normalizeMascotKey(rawMascot);
+        const payload = playBauCuaRound(message.guild.id, message.author.id, message.author.username, mascot || rawMascot, bet);
+        if (payload.error) await message.reply(payload.error).catch(() => {});
+        else await message.channel.send(payload).catch(() => {});
+        return true;
+    }
+
+    // 3. !pvp / !ott @user [tiền]
+    const pvpMatch = content.match(/^!(?:pvp|ott)(?:\s+<@!?(\d+)>)?(?:\s+(\d+))?$/i);
+    if (pvpMatch) {
+        const targetUser = message.mentions?.users?.first();
+        const bet = Number(pvpMatch[2]) || 50;
+        if (!targetUser) {
+            await message.channel.send(openPvpOpponentPicker(message.guild.id, message.author.id, message.author.username, bet)).catch(() => {});
+            return true;
+        }
+        const res = createPvpChallenge(message.guild.id, message.author, targetUser, bet);
+        if (res.error) {
+            await message.reply(res.error).catch(() => {});
+            return true;
+        }
+        const sent = await message.channel.send(res.payload).catch(() => null);
+        if (sent) res.commit(data => sent.edit(data));
+        return true;
+    }
+
+    // 4. !minigame / !mg / !game
     const match = content.match(/^!(?:minigame|game|mg)(?:\s+(\S+))?(?:\s+(\d+))?$/i);
     if (!match) return false;
 
@@ -107,22 +275,55 @@ async function handleMinigameMessage(message) {
     const pseudoInteraction = {
         guildId: message.guild.id,
         channelId: message.channel.id,
-        user: message.author,
-        _sentMsg: null,
-        async editReply(data) {
-            if (this._sentMsg) return this._sentMsg.edit(data);
-        }
+        user: message.author
     };
 
-    let payload;
     if (sub === 'quiz' || sub === 'nhac') {
-        payload = startGuessSongGame(pseudoInteraction);
+        const res = prepareGuessSongGame(message.channel.id);
+        if (res.error) {
+            await message.reply(res.error).catch(() => {});
+            return true;
+        }
+        const sent = await message.channel.send(res.payload).catch(() => null);
+        if (sent) res.commit(data => sent.edit(data));
+        return true;
+    }
+
+    if (sub === 'word' || sub === 'tu' || sub === 'giaima') {
+        const res = prepareWordScrambleGame(message.channel.id);
+        if (res.error) {
+            await message.reply(res.error).catch(() => {});
+            return true;
+        }
+        const sent = await message.channel.send(res.payload).catch(() => null);
+        if (sent) res.commit(data => sent.edit(data));
+        return true;
+    }
+
+    if (sub === 'rr' || sub === 'coquay') {
+        const res = prepareRouletteLobby(pseudoInteraction, bet);
+        if (res.error) {
+            await message.reply(res.error).catch(() => {});
+            return true;
+        }
+        const sent = await message.channel.send(res.payload).catch(() => null);
+        if (sent) res.commit(data => sent.edit(data));
+        return true;
+    }
+
+    let payload;
+    if (sub === 'tx' || sub === 'taixiu') {
+        payload = openTaiXiuBoard(message.guild.id, message.author.id, message.author.username, bet);
+    } else if (sub === 'bc' || sub === 'baucua') {
+        payload = openBauCuaBoard(message.guild.id, message.author.id, message.author.username, bet);
+    } else if (sub === 'pvp' || sub === 'ott') {
+        payload = openPvpOpponentPicker(message.guild.id, message.author.id, message.author.username, bet);
     } else if (sub === 'bj' || sub === 'xidach') {
         payload = startBlackjackGame(pseudoInteraction, bet);
-    } else if (sub === 'boss' || sub === 'raid') {
-        payload = startBossRaid(pseudoInteraction);
-    } else if (sub === 'taixiu' || sub === 'quay') {
-        payload = openFortuneGame(pseudoInteraction, bet);
+    } else if (sub === 'mine' || sub === 'domin') {
+        payload = startMinesGame(pseudoInteraction, bet);
+    } else if (sub === 'hilo' || sub === 'caothap') {
+        payload = startHigherLowerGame(pseudoInteraction, bet);
     } else {
         payload = createArcadeHubPayload(message.guild.id, message.author.id, message.author.username, bet);
     }
@@ -132,7 +333,7 @@ async function handleMinigameMessage(message) {
         return true;
     }
 
-    pseudoInteraction._sentMsg = await message.channel.send(payload).catch(() => null);
+    await message.channel.send(payload).catch(() => {});
     return true;
 }
 
@@ -140,18 +341,62 @@ async function handleMinigameInteraction(interaction) {
     const id = interaction.customId || '';
     if (!id.startsWith('mg_')) return false;
 
-    if (id === 'mg_hub_home') {
-        const payload = createArcadeHubPayload(interaction.guildId, interaction.user.id, interaction.user.username, 200);
+    if (!interaction.guildId) {
+        await interaction.reply({ content: '❌ Chỉ thao tác được trong máy chủ!', ephemeral: true }).catch(() => {});
+        return true;
+    }
+
+    if (id === 'mg_hub_home' || id.startsWith('mg_hub_home_')) {
+        const bet = Number(id.replace('mg_hub_home_', '')) || 200;
+        const payload = createArcadeHubPayload(interaction.guildId, interaction.user.id, interaction.user.username, bet);
+        await interaction.update(payload).catch(() => {});
+        return true;
+    }
+
+    if (id.startsWith('mg_hub_bet_')) {
+        const bet = Number(id.replace('mg_hub_bet_', '')) || 200;
+        const payload = createArcadeHubPayload(interaction.guildId, interaction.user.id, interaction.user.username, bet);
+        await interaction.update(payload).catch(() => {});
+        return true;
+    }
+
+    if (id.startsWith('mg_hub_tx_')) {
+        const bet = Number(id.replace('mg_hub_tx_', '')) || 200;
+        const payload = openTaiXiuBoard(interaction.guildId, interaction.user.id, interaction.user.username, bet);
+        await interaction.update(payload).catch(() => {});
+        return true;
+    }
+
+    if (id.startsWith('mg_hub_bc_')) {
+        const bet = Number(id.replace('mg_hub_bc_', '')) || 200;
+        const payload = openBauCuaBoard(interaction.guildId, interaction.user.id, interaction.user.username, bet);
+        await interaction.update(payload).catch(() => {});
+        return true;
+    }
+
+    if (id.startsWith('mg_hub_pvp_')) {
+        const bet = Number(id.replace('mg_hub_pvp_', '')) || 200;
+        const payload = openPvpOpponentPicker(interaction.guildId, interaction.user.id, interaction.user.username, bet);
         await interaction.update(payload).catch(() => {});
         return true;
     }
 
     if (id === 'mg_hub_quiz') {
-        const payload = startGuessSongGame(interaction);
-        if (payload.error) {
-            await interaction.reply({ content: payload.error, ephemeral: true }).catch(() => {});
+        const res = prepareGuessSongGame(interaction.channelId);
+        if (res.error) {
+            await interaction.reply({ content: res.error, ephemeral: true }).catch(() => {});
         } else {
-            await interaction.update(payload).catch(() => {});
+            await interaction.update(res.payload).then(() => res.commit(data => interaction.editReply(data))).catch(() => {});
+        }
+        return true;
+    }
+
+    if (id === 'mg_hub_word') {
+        const res = prepareWordScrambleGame(interaction.channelId);
+        if (res.error) {
+            await interaction.reply({ content: res.error, ephemeral: true }).catch(() => {});
+        } else {
+            await interaction.update(res.payload).then(() => res.commit(data => interaction.editReply(data))).catch(() => {});
         }
         return true;
     }
@@ -167,8 +412,9 @@ async function handleMinigameInteraction(interaction) {
         return true;
     }
 
-    if (id === 'mg_hub_raid') {
-        const payload = startBossRaid(interaction);
+    if (id.startsWith('mg_hub_mine_')) {
+        const bet = Number(id.replace('mg_hub_mine_', '')) || 200;
+        const payload = startMinesGame(interaction, bet);
         if (payload.error) {
             await interaction.reply({ content: payload.error, ephemeral: true }).catch(() => {});
         } else {
@@ -177,17 +423,37 @@ async function handleMinigameInteraction(interaction) {
         return true;
     }
 
-    if (id.startsWith('mg_hub_fortune_')) {
-        const bet = Number(id.replace('mg_hub_fortune_', '')) || 200;
-        const payload = openFortuneGame(interaction, bet);
-        await interaction.update(payload).catch(() => {});
+    if (id.startsWith('mg_hub_hilo_')) {
+        const bet = Number(id.replace('mg_hub_hilo_', '')) || 200;
+        const payload = startHigherLowerGame(interaction, bet);
+        if (payload.error) {
+            await interaction.reply({ content: payload.error, ephemeral: true }).catch(() => {});
+        } else {
+            await interaction.update(payload).catch(() => {});
+        }
         return true;
     }
 
+    if (id.startsWith('mg_hub_rr_')) {
+        const bet = Number(id.replace('mg_hub_rr_', '')) || 200;
+        const res = prepareRouletteLobby(interaction, bet);
+        if (res.error) {
+            await interaction.reply({ content: res.error, ephemeral: true }).catch(() => {});
+        } else {
+            await interaction.update(res.payload).then(() => res.commit(data => interaction.editReply(data))).catch(() => {});
+        }
+        return true;
+    }
+
+    if (await handleTaiXiuButton(interaction)) return true;
+    if (await handleBauCuaButton(interaction)) return true;
+    if (await handlePvpInteraction(interaction)) return true;
     if (await handleGuessSongButton(interaction)) return true;
+    if (await handleWordScrambleButton(interaction)) return true;
     if (await handleBlackjackButton(interaction)) return true;
-    if (await handleBossRaidButton(interaction)) return true;
-    if (await handleFortuneButton(interaction)) return true;
+    if (await handleMinesButton(interaction)) return true;
+    if (await handleHigherLowerButton(interaction)) return true;
+    if (await handleRouletteButton(interaction)) return true;
 
     return false;
 }

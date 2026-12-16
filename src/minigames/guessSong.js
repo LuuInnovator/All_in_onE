@@ -25,14 +25,17 @@ const SONG_QUESTIONS = [
     { lyric: '“Đom Đóm — Gió nâng cánh hoa bay trên trời…”', options: ['J97 (Jack)', 'Quân A.P', 'Hoài Lâm', 'Chi Dân'], answer: 0 },
     { lyric: '“Hoa Nở Không Màu — Chỉ là nỗi nhớ mãi đứng sau cuộc tình…”', options: ['Trung Quân Idol', 'Hoài Lâm', 'Vương Anh Tú', 'Bùi Anh Tuấn'], answer: 1 },
     { lyric: '“Bông Hoa Đẹp Nhất — Chẳng phải anh đâu…”', options: ['Quân A.P', 'Anh Quân Idol', 'Trịnh Đình Quang', 'Lê Bảo Bình'], answer: 0 },
+    { lyric: '“Buồn Của Anh — Hai tay anh ôm xương rồng rất đau…”', options: ['K-ICM x Đạt G x Masew', 'Jack', 'Mr. Siro', 'Trịnh Thăng Bình'], answer: 0 },
+    { lyric: '“Đi Về Nhà — Hạnh phúc đi về nhà, cô đơn đi về nhà…”', options: ['Đen x JustaTee', 'Binz x Soobin', 'Karik x GDucky', 'Rhymastic'], answer: 0 },
+    { lyric: '“2 Phút Hơn — Một hai ba bốn ngày có chắc nhớ…”', options: ['Pháo & CM1X', 'tlinh', 'Suboi', 'AMEE'], answer: 0 },
+    { lyric: '“Bên Trên Tầng Lầu — Em ơi đừng khóc bóng tối trước mắt sẽ bắt em đi…”', options: ['Tăng Duy Tân', 'Mono', 'Grey D', 'Wren Evans'], answer: 0 },
     { lyric: '“Shape of You — I’m in love with the shape of you…”', options: ['Justin Bieber', 'Ed Sheeran', 'Shawn Mendes', 'Charlie Puth'], answer: 1 },
     { lyric: '“Faded — Where are you now, Atlantis…”', options: ['Marshmello', 'Martin Garrix', 'Alan Walker', 'Avicii'], answer: 2 },
     { lyric: '“Despacito — Sí, sabes que ya llevo un rato mirándote…”', options: ['Luis Fonsi', 'Enrique Iglesias', 'Daddy Yankee', 'Maluma'], answer: 0 },
     { lyric: '“See You Again — It’s been a long day without you, my friend…”', options: ['Wiz Khalifa & Charlie Puth', 'Post Malone', 'Drake', 'Bruno Mars'], answer: 0 }
 ];
 
-function startGuessSongGame(interaction) {
-    const channelId = interaction.channelId;
+function prepareGuessSongGame(channelId) {
     if (activeQuizzes.has(channelId)) {
         return { error: '⏳ Kênh này đang có câu đố nhạc chưa kết thúc, hãy trả lời câu hiện tại trước!' };
     }
@@ -59,28 +62,33 @@ function startGuessSongGame(interaction) {
         )
     );
 
-    const session = {
-        question: q,
-        startedAt: Date.now(),
-        answeredUsers: new Set(),
-        timer: setTimeout(async () => {
-            const s = activeQuizzes.get(channelId);
-            if (!s) return;
-            activeQuizzes.delete(channelId);
-            try {
-                const timeoutEmbed = EmbedBuilder.from(embed)
-                    .setColor('#757575')
-                    .setDescription(
-                        `⏰ **Hết giờ!** Không ai đoán trúng.\n` +
-                        `✅ Đáp án đúng là: **${q.options[q.answer]}**`
-                    );
-                await interaction.editReply({ embeds: [timeoutEmbed], components: [] });
-            } catch (_) {}
-        }, 25000)
+    const payload = { embeds: [embed], components: [row] };
+
+    const commit = editFn => {
+        if (activeQuizzes.has(channelId)) return;
+        const session = {
+            question: q,
+            startedAt: Date.now(),
+            answeredUsers: new Set(),
+            timer: setTimeout(async () => {
+                const s = activeQuizzes.get(channelId);
+                if (!s) return;
+                activeQuizzes.delete(channelId);
+                try {
+                    const timeoutEmbed = EmbedBuilder.from(embed)
+                        .setColor('#757575')
+                        .setDescription(
+                            `⏰ **Hết giờ!** Không ai đoán trúng.\n` +
+                            `✅ Đáp án đúng là: **${q.options[q.answer]}**`
+                        );
+                    await editFn({ embeds: [timeoutEmbed], components: [] });
+                } catch (_) {}
+            }, 25000)
+        };
+        activeQuizzes.set(channelId, session);
     };
 
-    activeQuizzes.set(channelId, session);
-    return { embeds: [embed], components: [row] };
+    return { payload, commit };
 }
 
 async function handleGuessSongButton(interaction) {
@@ -138,7 +146,7 @@ async function handleGuessSongButton(interaction) {
             .setLabel('🎵 Câu tiếp theo')
             .setStyle(ButtonStyle.Success),
         new ButtonBuilder()
-            .setCustomId('mg_hub_home')
+            .setCustomId('mg_hub_home_200')
             .setLabel('🕹️ Menu Mini-Game')
             .setStyle(ButtonStyle.Secondary)
     );
@@ -148,6 +156,6 @@ async function handleGuessSongButton(interaction) {
 }
 
 module.exports = {
-    startGuessSongGame,
+    prepareGuessSongGame,
     handleGuessSongButton
 };

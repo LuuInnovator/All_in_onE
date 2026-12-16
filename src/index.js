@@ -25,7 +25,7 @@ const {
     handleMinigameMessage,
     handleMinigameInteraction
 } = require('./minigameManager');
-const { getApprovedGuilds, getAllGuilds, saveDB, flushDB } = require('./database');
+const { isGuildApproved, getApprovedGuilds, getAllGuilds, saveDB, flushDB } = require('./database');
 
 const TOKEN = (process.env.DISCORD_TOKEN || '').trim();
 if (!TOKEN) {
@@ -244,7 +244,7 @@ async function registerSlashCommands(applicationId) {
     for (let attempt = 1; attempt <= 2; attempt++) {
         try {
             await rest.put(Routes.applicationCommands(applicationId), { body: commands });
-            console.log('🚀 Đã đồng bộ Slash Commands v7.2 toàn cầu thành công!');
+            console.log('🚀 Đã đồng bộ Slash Commands v7.6 toàn cầu thành công!');
             return;
         } catch (err) {
             console.error(`⚠️ Lần ${attempt} đồng bộ Slash Commands thất bại:`, err.message);
@@ -323,41 +323,43 @@ client.on('voiceStateUpdate', (oldState, newState) => {
 client.on('interactionCreate', async interaction => {
     try {
         if (interaction.isChatInputCommand()) {
-            if (interaction.commandName === 'minigame') {
-                return await handleMinigameCommand(interaction);
-            }
-            if (interaction.commandName === '247') {
+            const cmd = interaction.commandName;
+            if (cmd === 'minigame' || cmd === 'taixiu' || cmd === 'baucua' || cmd === 'pvp' || cmd === '247' || cmd === 'hengio') {
                 if (!interaction.guildId) {
                     return await interaction.reply({ content: '❌ Lệnh này chỉ dùng trong máy chủ!', ephemeral: true });
                 }
-                const res = toggle247(interaction.guildId);
-                if (res.error) {
-                    return await interaction.reply({ content: res.error, ephemeral: true });
+                if (!isGuildApproved(interaction.guildId)) {
+                    return await interaction.reply({
+                        content: '⛔ Máy chủ này chưa được cấp phép sử dụng bot! Liên hệ Owner dùng `/duyetserver`.',
+                        ephemeral: true
+                    });
                 }
-                return await interaction.reply(
-                    res.stay247
-                        ? '♾️ Đã **BẬT** chế độ treo phòng thoại **24/7**!'
-                        : '⏹️ Đã **TẮT** chế độ treo phòng thoại **24/7**.'
-                );
-            }
-            if (interaction.commandName === 'hengio') {
-                if (!interaction.guildId) {
-                    return await interaction.reply({ content: '❌ Lệnh này chỉ dùng trong máy chủ!', ephemeral: true });
+                if (cmd === 'minigame' || cmd === 'taixiu' || cmd === 'baucua' || cmd === 'pvp') {
+                    return await handleMinigameCommand(interaction);
                 }
-                const phut = interaction.options.getInteger('phut') ?? 30;
-                const res = setSleepTimer(interaction.guildId, phut);
-                if (res.error) {
-                    return await interaction.reply({ content: res.error, ephemeral: true });
+                if (cmd === '247') {
+                    const res = toggle247(interaction.guildId);
+                    if (res.error) return await interaction.reply({ content: res.error, ephemeral: true });
+                    return await interaction.reply(
+                        res.stay247
+                            ? '♾️ Đã **BẬT** chế độ treo phòng thoại **24/7**!'
+                            : '⏹️ Đã **TẮT** chế độ treo phòng thoại **24/7**.'
+                    );
                 }
-                return await interaction.reply(
-                    res.cleared
-                        ? '⏰ Đã **hủy** hẹn giờ tắt nhạc.'
-                        : `💤 Đã đặt hẹn giờ tự động tắt nhạc sau **${res.minutes} phút**!`
-                );
+                if (cmd === 'hengio') {
+                    const phut = interaction.options.getInteger('phut') ?? 30;
+                    const res = setSleepTimer(interaction.guildId, phut);
+                    if (res.error) return await interaction.reply({ content: res.error, ephemeral: true });
+                    return await interaction.reply(
+                        res.cleared
+                            ? '⏰ Đã **hủy** hẹn giờ tắt nhạc.'
+                            : `💤 Đã đặt hẹn giờ tự động tắt nhạc sau **${res.minutes} phút**!`
+                    );
+                }
             }
         }
 
-        if (interaction.isButton() || interaction.isStringSelectMenu()) {
+        if (interaction.isButton() || interaction.isStringSelectMenu() || interaction.isUserSelectMenu()) {
             if (await handleMusicExtraInteraction(interaction)) return;
             if (await handleMinigameInteraction(interaction)) return;
         }
@@ -376,7 +378,9 @@ client.on('interactionCreate', async interaction => {
 
 client.on('messageCreate', async message => {
     try {
-        if (await handleMinigameMessage(message)) return;
+        if (message.guild && isGuildApproved(message.guild.id)) {
+            if (await handleMinigameMessage(message)) return;
+        }
         await handleMessage(message, client);
     } catch (err) {
         console.error('⚠️ Lỗi xử lý tin nhắn:', err?.message || err);
