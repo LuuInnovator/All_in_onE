@@ -41,6 +41,18 @@ const AUDIO_FILTERS = {
         af: 'equalizer=f=60:width_type=o:w=1.2:g=6,equalizer=f=125:width_type=o:w=1.0:g=3,alimiter=limit=0.92',
         args: ['-af', 'equalizer=f=60:width_type=o:w=1.2:g=6,equalizer=f=125:width_type=o:w=1.0:g=3,alimiter=limit=0.92']
     },
+    superbass: {
+        label: '💥 Super Bass',
+        speed: 1.0,
+        af: 'equalizer=f=55:width_type=o:w=1.3:g=10,equalizer=f=110:width_type=o:w=1.1:g=5,acompressor=threshold=-14dB:ratio=3:attack=10:release=120,alimiter=limit=0.92',
+        args: ['-af', 'equalizer=f=55:width_type=o:w=1.3:g=10,equalizer=f=110:width_type=o:w=1.1:g=5,acompressor=threshold=-14dB:ratio=3:attack=10:release=120,alimiter=limit=0.92']
+    },
+    vocal: {
+        label: '🎤 Vocal Clear',
+        speed: 1.0,
+        af: 'highpass=f=90,equalizer=f=2800:width_type=o:w=1.2:g=4,equalizer=f=5000:width_type=o:w=1.0:g=2,alimiter=limit=0.94',
+        args: ['-af', 'highpass=f=90,equalizer=f=2800:width_type=o:w=1.2:g=4,equalizer=f=5000:width_type=o:w=1.0:g=2,alimiter=limit=0.94']
+    },
     nightcore: {
         label: '⚡ Nightcore',
         speed: 1.2,
@@ -118,6 +130,10 @@ function killProcesses(queue) {
         clearTimeout(queue.reloadDebounceTimer);
         queue.reloadDebounceTimer = null;
     }
+    if (queue.prefetchTimer) {
+        clearTimeout(queue.prefetchTimer);
+        queue.prefetchTimer = null;
+    }
     killPair(queue.ytProcess, queue.ffmpegProcess);
     queue.ytProcess = null;
     queue.ffmpegProcess = null;
@@ -127,8 +143,10 @@ function cleanupQueue(guildId) {
     const queue = queues.get(guildId);
     if (!queue) return;
     if (queue.rewardInterval) clearInterval(queue.rewardInterval);
+    if (queue.progressInterval) clearInterval(queue.progressInterval);
     if (queue.emptyTimeout) clearTimeout(queue.emptyTimeout);
     if (queue.reloadDebounceTimer) clearTimeout(queue.reloadDebounceTimer);
+    if (queue.prefetchTimer) clearTimeout(queue.prefetchTimer);
     queue.playGeneration += 1;
     killProcesses(queue);
     try {
@@ -187,12 +205,15 @@ function getElapsedSeconds(queue) {
 }
 
 function buildTimelineBar(elapsedSec, totalSec) {
-    if (!totalSec || isNaN(totalSec) || totalSec <= 0) return '🔘━━━━━━━━━━━ `LIVE`';
+    if (!totalSec || isNaN(totalSec) || totalSec <= 0) {
+        return `🔘━━━━━━━━━━━ \`LIVE\` (\`${formatDuration(elapsedSec)}\`)`;
+    }
     const clamped = Math.max(0, Math.min(elapsedSec, totalSec));
+    const remaining = Math.max(0, totalSec - clamped);
     const ratio = Math.max(0, Math.min(1, clamped / totalSec));
     const pos = Math.round(ratio * 11);
     const bar = '━'.repeat(pos) + '🔘' + '━'.repeat(11 - pos);
-    return `${bar} \`${formatDuration(clamped)} / ${formatDuration(totalSec)}\``;
+    return `${bar} \`${formatDuration(clamped)} / ${formatDuration(totalSec)}\` (\`-${formatDuration(remaining)}\`)`;
 }
 
 function parseSearchInput(rawQuery) {
@@ -424,22 +445,33 @@ function createNowPlayingEmbed(song, queue) {
 
     const elapsedSec = getElapsedSeconds(queue);
     const displayElapsed = song.durationSeconds > 0 ? Math.min(elapsedSec, song.durationSeconds) : elapsedSec;
+    const remainingSec = song.durationSeconds > 0 ? Math.max(0, song.durationSeconds - displayElapsed) : 0;
     const statusText = queue.isPaused ? '⏸️ Tạm dừng' : '▶️ Đang phát';
     const sourceTag = song.source || detectSourceType(song.url);
     const timeline = buildTimelineBar(displayElapsed, song.durationSeconds);
 
+    const durationText = song.durationSeconds > 0
+        ? `\`${formatDuration(displayElapsed)} / ${song.duration}\`\n⏳ Còn: \`${formatDuration(remainingSec)}\``
+        : `\`LIVE\` • Đã phát \`${formatDuration(displayElapsed)}\``;
+
+    const nextSong = Array.isArray(queue.songs) && queue.songs.length > 1 ? queue.songs[1] : null;
+    const descLines = [timeline];
+    if (nextSong) {
+        descLines.push(`⏭️ **Tiếp theo:** [${nextSong.title.slice(0, 75)}](${nextSong.url}) (\`${nextSong.duration}\`)`);
+    }
+
     const embed = new EmbedBuilder()
         .setColor('#FF007F')
-        .setAuthor({ name: `🎶 TRÌNH PHÁT NHẠC PRO v6.8 (${sourceTag} • Opus 128k) • ${statusText}` })
+        .setAuthor({ name: `🎶 TRÌNH PHÁT NHẠC PRO v6.9 (${sourceTag} • Opus 128k) • ${statusText}` })
         .setTitle((song.title || 'Bài hát').slice(0, 250))
         .setURL(song.url)
-        .setDescription(`${timeline}`)
+        .setDescription(descLines.join('\n'))
         .addFields(
-            { name: '⏱️ Thời lượng', value: `\`${formatDuration(displayElapsed)} / ${song.duration}\``, inline: true },
+            { name: '⏱️ Thời lượng', value: durationText, inline: true },
             { name: '👤 Yêu cầu bởi', value: `<@${song.requesterId}>`, inline: true },
             { name: '🔊 Âm lượng / EQ / Auto', value: `\`${Math.round(queue.volume * 100)}%\` | \`${queue.filter.toUpperCase()}\` | \`${queue.autoplay ? 'AUTO ON' : 'AUTO OFF'}\``, inline: true }
         )
-        .setFooter({ text: `🎧 Nguồn: ${sourceTag} • Gõ sc: hoặc yt: để chọn nguồn • /seek để tua` })
+        .setFooter({ text: `🎧 Nguồn: ${sourceTag} • Tự động đếm ngược • Gõ sc: hoặc yt: để chọn nguồn` })
         .setTimestamp();
 
     if (song.thumbnail) embed.setThumbnail(song.thumbnail);
@@ -457,6 +489,30 @@ function scheduleAudioReload(guildId) {
         const currentPos = getElapsedSeconds(q);
         processQueue(guildId, currentPos).catch(() => {});
     }, 250);
+}
+
+function schedulePrefetchNextTrack(guildId, generation) {
+    const queue = queues.get(guildId);
+    if (!queue) return;
+    if (queue.prefetchTimer) clearTimeout(queue.prefetchTimer);
+    queue.prefetchTimer = setTimeout(async () => {
+        const q = queues.get(guildId);
+        if (!q || q.activeGeneration !== generation) return;
+        const nextSong = Array.isArray(q.songs) && q.songs.length > 1 ? q.songs[1] : null;
+        if (!nextSong || nextSong.streamUrl || nextSong.isPrefetching) return;
+
+        nextSong.isPrefetching = true;
+        try {
+            const fetched = await runFetchTracksOnce(nextSong.url, null, false);
+            if (fetched[0]?.streamUrl) {
+                nextSong.streamUrl = fetched[0].streamUrl;
+                nextSong.streamFetchedAt = Date.now();
+            }
+        } catch (_) {
+        } finally {
+            nextSong.isPrefetching = false;
+        }
+    }, 8000);
 }
 
 async function seekSong(guildId, targetSeconds) {
@@ -529,7 +585,9 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
         seekOffsetSeconds: 0,
         isProcessing: false,
         isReloading: false,
+        isEditingEmbed: false,
         reloadDebounceTimer: null,
+        prefetchTimer: null,
         filterLockUntil: 0,
         playGeneration: 0,
         activeGeneration: 0,
@@ -538,8 +596,30 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
         ffmpegProcess: null,
         controlMessage: null,
         rewardInterval: null,
+        progressInterval: null,
         emptyTimeout: null
     };
+
+    // Tự động cập nhật thanh thời gian & đếm ngược trên bảng điều khiển mỗi 5 giây
+    queue.progressInterval = setInterval(async () => {
+        const q = queues.get(guild.id);
+        if (!q || !q.controlMessage || q.isPaused || q.isProcessing || q.isReloading || q.isEditingEmbed) return;
+        const currentSong = Array.isArray(q.songs) ? q.songs[0] : null;
+        if (!currentSong) return;
+
+        q.isEditingEmbed = true;
+        try {
+            const embed = createNowPlayingEmbed(currentSong, q);
+            const rows = createMusicControlButtons(q);
+            await q.controlMessage.edit({ embeds: [embed], components: rows });
+        } catch (err) {
+            if (err?.code === 10008) {
+                q.controlMessage = null;
+            }
+        } finally {
+            q.isEditingEmbed = false;
+        }
+    }, 5000);
 
     queue.rewardInterval = setInterval(() => {
         if (!isGuildApproved(guild.id)) return cleanupQueue(guild.id);
@@ -726,7 +806,6 @@ function buildFfmpegArgs(inputTarget, seekSec, filterChain, isDirectHttp) {
     ];
 }
 
-// Phát thẳng qua URL stream bằng ffmpeg (tua nhanh ~0.3s, không cần chạy lại yt-dlp)
 function startDirectFfmpegStream(streamUrl, seekSec, filterChain) {
     return new Promise((resolve, reject) => {
         const ffmpegArgs = buildFfmpegArgs(streamUrl, seekSec, filterChain, true);
@@ -780,7 +859,6 @@ function startDirectFfmpegStream(streamUrl, seekSec, filterChain) {
     });
 }
 
-// Dự phòng: stream qua pipe yt-dlp -> ffmpeg nếu URL trực tiếp hết hạn hoặc bị chặn
 function startPipedYtDlpStream(song, seekSec, filterChain, useFallbackClient = false) {
     return new Promise((resolve, reject) => {
         const sourceName = song.source || detectSourceType(song.url);
@@ -874,7 +952,6 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
     queue.playGeneration += 1;
     const thisGeneration = queue.playGeneration;
 
-    // Giữ lại tiến trình cũ nếu đang đổi filter/volume/seek để nhạc không bị ngắt quãng giữa chừng
     const oldYtProcess = isReload ? queue.ytProcess : null;
     const oldFfmpegProcess = isReload ? queue.ffmpegProcess : null;
 
@@ -891,7 +968,6 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
 
         let streamHandle = null;
 
-        // 1. Ưu tiên dùng streamUrl đã lưu sẵn (nhanh < 0.3s, không chạy lại yt-dlp)
         const isStreamFresh = song.streamUrl && (!song.streamFetchedAt || Date.now() - song.streamFetchedAt < 4 * 3600 * 1000);
         if (isStreamFresh) {
             try {
@@ -901,7 +977,6 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
             }
         }
 
-        // 2. Nếu chưa có streamUrl (bài trong playlist hoặc link hết hạn), lấy mới / pipe dự phòng
         if (!streamHandle) {
             try {
                 const refreshed = await runFetchTracksOnce(song.url, null, false);
@@ -964,7 +1039,6 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
             }
         };
 
-        // Đặt cờ isReloading ngay trước khi thay thế resource để sự kiện Idle của luồng cũ không làm skip bài
         queue.isReloading = isReload;
         queue.ytProcess = streamHandle.ytProcess;
         queue.ffmpegProcess = streamHandle.ffmpegProcess;
@@ -980,10 +1054,11 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
         queue.player.play(resource);
         queue.isProcessing = false;
 
-        // Dọn tiến trình cũ SAU KHI luồng mới đã phát để không bị mất nhạc giữa chừng
         if (isReload) {
             killPair(oldYtProcess, oldFfmpegProcess);
         }
+
+        schedulePrefetchNextTrack(guildId, thisGeneration);
 
         setTimeout(() => {
             const q = queues.get(guildId);
