@@ -25,13 +25,14 @@ const queues = new Map();
 const COOKIES_PATH = path.resolve(process.cwd(), 'cookies.txt');
 const YOUTUBE_PRIMARY_ARGS = 'youtube:player_client=default,web_safari,mweb';
 const YOUTUBE_FALLBACK_ARGS = 'youtube:player_client=mweb,ios';
+const PREFERRED_AUDIO_FORMAT = 'bestaudio[ext=opus]/bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best';
 
 const AUDIO_FILTERS = {
     off: { label: '🎛️ EQ: Tắt', speed: 1.0, args: [] },
-    bassboost: { label: '🔊 Bassboost', speed: 1.0, args: ['-af', 'bass=g=12:f=110:w=0.6'] },
-    nightcore: { label: '⚡ Nightcore', speed: 1.26, args: ['-af', 'asetrate=48000*1.2,aresample=48000,atempo=1.05'] },
-    vaporwave: { label: '🌊 Slowed', speed: 0.85, args: ['-af', 'asetrate=48000*0.85,aresample=48000'] },
-    audio8d: { label: '🌀 8D Audio', speed: 1.0, args: ['-af', 'apulsator=hz=0.125'] }
+    bassboost: { label: '🔊 Bassboost', speed: 1.0, args: ['-af', 'equalizer=f=65:width_type=o:w=1.2:g=6,equalizer=f=130:width_type=o:w=1.0:g=3,alimiter=limit=0.92'] },
+    nightcore: { label: '⚡ Nightcore', speed: 1.2, args: ['-af', 'asetrate=48000*1.15,aresample=48000,atempo=1.04,treble=g=2'] },
+    vaporwave: { label: '🌊 Slowed', speed: 0.88, args: ['-af', 'asetrate=48000*0.88,aresample=48000,lowpass=f=14000'] },
+    audio8d: { label: '🌀 8D Audio', speed: 1.0, args: ['-af', 'apulsator=hz=0.1:amount=0.45'] }
 };
 
 function getCookieArgs() {
@@ -49,7 +50,7 @@ function detectSourceType(url = '', query = '') {
 }
 
 function isYoutubeBotBlockedError(err) {
-    const msg = String(err?.message || '');
+    const msg = String(err?.message || err || '');
     return (
         msg.includes("Sign in to confirm you're not a bot") ||
         msg.includes('No player URL available') ||
@@ -266,7 +267,6 @@ function runFetchTracksOnce(query, customSearchPrefix = 'ytsearch1', useFallback
 async function fetchTracks(query, customSearchPrefix = null) {
     const isUrl = /^https?:\/\//i.test(query);
 
-    // Nếu người dùng nhập từ khóa thông thường: thử YouTube trước, lỗi bot/403 thì tự chuyển sang SoundCloud
     if (!isUrl && !customSearchPrefix) {
         try {
             return await runFetchTracksOnce(query, 'ytsearch1', false);
@@ -363,7 +363,7 @@ function createNowPlayingEmbed(song, queue) {
 
     const embed = new EmbedBuilder()
         .setColor('#FF007F')
-        .setAuthor({ name: `🎶 TRÌNH PHÁT NHẠC PRO v6.5 (${sourceTag}) • ${statusText}` })
+        .setAuthor({ name: `🎶 TRÌNH PHÁT NHẠC PRO v6.6 (${sourceTag}) • ${statusText}` })
         .setTitle((song.title || 'Bài hát').slice(0, 250))
         .setURL(song.url)
         .setDescription(`${timeline}`)
@@ -519,6 +519,7 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
         const finishedSong = currentQueue.songs[0];
         const playedDuration = getElapsedSeconds(currentQueue);
 
+        // Nếu YouTube bị 403/chặn khi phát sớm, tự đổi sang SoundCloud ngay
         if (
             finishedSong &&
             !currentQueue.skipping &&
@@ -527,6 +528,20 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
             playedDuration < 4
         ) {
             finishedSong.retryCount = 1;
+            if (finishedSong.source === 'YouTube') {
+                try {
+                    const scAlt = await runFetchTracksOnce(finishedSong.title, 'scsearch1', false);
+                    if (scAlt[0]?.url) {
+                        currentQueue.songs[0] = {
+                            ...scAlt[0],
+                            source: 'SoundCloud',
+                            requesterId: finishedSong.requesterId,
+                            retryCount: 1
+                        };
+                        return processQueue(guild.id, 0);
+                    }
+                } catch (_) {}
+            }
             finishedSong.useFallbackClient = true;
             return processQueue(guild.id, 0);
         }
@@ -652,7 +667,8 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
         const sourceName = song.source || detectSourceType(song.url);
         const ytdlpArgs = [
             song.url,
-            '--format', 'bestaudio/best',
+            '--format', PREFERRED_AUDIO_FORMAT,
+            '--buffer-size', '16K',
             '-o', '-',
             '--no-part',
             '--force-ipv4',
