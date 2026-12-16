@@ -230,7 +230,7 @@ async function registerSlashCommands(applicationId) {
             for (const guild of client.guilds.cache.values()) {
                 await rest.put(Routes.applicationGuildCommands(applicationId, guild.id), { body: [] }).catch(() => {});
             }
-            console.log('🚀 Đã đồng bộ Slash Commands v8.1 (chỉ giữ /minigame) & dọn lệnh cũ thành công!');
+            console.log('🚀 Đã đồng bộ Slash Commands v8.2 toàn cầu thành công!');
             return;
         } catch (err) {
             console.error(`⚠️ Lần ${attempt} đồng bộ Slash Commands thất bại:`, err.message);
@@ -321,12 +321,12 @@ client.on('interactionCreate', async interaction => {
                 cmd === 'phongnhac'
             ) {
                 if (!interaction.guildId) {
-                    return await interaction.reply({ content: '❌ Lệnh này chỉ dùng trong máy chủ!', ephemeral: true });
+                    return await interaction.reply({ content: '❌ Lệnh này chỉ dùng trong máy chủ!', flags: 64 });
                 }
                 if (!isGuildApproved(interaction.guildId)) {
                     return await interaction.reply({
                         content: '⛔ Máy chủ này chưa được cấp phép sử dụng bot! Liên hệ Owner dùng `/duyetserver`.',
-                        ephemeral: true
+                        flags: 64
                     });
                 }
                 if (cmd === 'muavang' || cmd === 'binhchonnhac' || cmd === 'nhacinfo' || cmd === 'phongnhac') {
@@ -337,7 +337,7 @@ client.on('interactionCreate', async interaction => {
                 }
                 if (cmd === '247') {
                     const res = toggle247(interaction.guildId);
-                    if (res.error) return await interaction.reply({ content: res.error, ephemeral: true });
+                    if (res.error) return await interaction.reply({ content: res.error, flags: 64 });
                     return await interaction.reply(
                         res.stay247
                             ? '♾️ Đã **BẬT** chế độ treo phòng thoại **24/7**!'
@@ -347,7 +347,7 @@ client.on('interactionCreate', async interaction => {
                 if (cmd === 'hengio') {
                     const phut = interaction.options.getInteger('phut') ?? 30;
                     const res = setSleepTimer(interaction.guildId, phut);
-                    if (res.error) return await interaction.reply({ content: res.error, ephemeral: true });
+                    if (res.error) return await interaction.reply({ content: res.error, flags: 64 });
                     return await interaction.reply(
                         res.cleared
                             ? '⏰ Đã **hủy** hẹn giờ tắt nhạc.'
@@ -374,12 +374,19 @@ client.on('interactionCreate', async interaction => {
 
         await handleInteraction(interaction, client);
     } catch (err) {
-        console.error('⚠️ Lỗi xử lý interaction:', err?.message || err);
-        if (!interaction.replied && !interaction.deferred) {
-            await interaction.reply({
-                content: '❌ Có lỗi xảy ra khi xử lý thao tác này, vui lòng thử lại!',
-                ephemeral: true
-            }).catch(() => {});
+        const actionName = interaction.isChatInputCommand()
+            ? `/${interaction.commandName}`
+            : (interaction.customId || 'unknown');
+        console.error(`⚠️ Lỗi xử lý interaction [${actionName}]:`, err?.message || err);
+
+        const errMsg = err?.code === 50013
+            ? '⛔ Bot đang thiếu quyền (**Gửi tin nhắn / Nhúng liên kết / Quản lý kênh**) tại kênh này! Hãy cấp quyền cho bot rồi thử lại.'
+            : '❌ Có lỗi xảy ra khi xử lý thao tác này, vui lòng thử lại!';
+
+        if (interaction.deferred || interaction.replied) {
+            await interaction.followUp({ content: errMsg, flags: 64 }).catch(() => {});
+        } else {
+            await interaction.reply({ content: errMsg, flags: 64 }).catch(() => {});
         }
     }
 });

@@ -348,17 +348,22 @@ async function createTempVoiceRoom(guild, member, customName = '') {
     const roomName = (customName || `🎧 Phòng của ${member.user.username}`).slice(0, 80);
     const parentId = member.voice?.channel?.parentId || null;
 
-    const voiceChannel = await guild.channels.create({
-        name: roomName,
-        type: ChannelType.GuildVoice,
-        parent: parentId || undefined,
-        permissionOverwrites: [
-            {
-                id: member.id,
-                allow: [PermissionsBitField.Flags.Connect, PermissionsBitField.Flags.ManageChannels, PermissionsBitField.Flags.MoveMembers]
-            }
-        ]
-    });
+    let voiceChannel;
+    try {
+        voiceChannel = await guild.channels.create({
+            name: roomName,
+            type: ChannelType.GuildVoice,
+            parent: parentId || undefined,
+            permissionOverwrites: [
+                {
+                    id: member.id,
+                    allow: [PermissionsBitField.Flags.Connect, PermissionsBitField.Flags.ManageChannels, PermissionsBitField.Flags.MoveMembers]
+                }
+            ]
+        });
+    } catch (_) {
+        return { error: '❌ Bot không đủ quyền tạo phòng thoại trong danh mục này! Hãy kiểm tra quyền **Quản lý kênh (Manage Channels)**.' };
+    }
 
     tempVoiceRooms.set(voiceChannel.id, {
         guildId: guild.id,
@@ -392,8 +397,9 @@ async function handleSocialMusicCommand(interaction) {
     if (cmd === 'muavang') {
         const amount = interaction.options.getInteger('so_vang') || 1000;
         const res = prepareGoldRain(interaction.guildId, interaction.channelId, interaction.user, amount);
-        if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
-        const msg = await interaction.reply({ ...res.payload, fetchReply: true });
+        if (res.error) return interaction.reply({ content: res.error, flags: 64 });
+        await interaction.deferReply();
+        const msg = await interaction.editReply(res.payload);
         res.commit(data => msg.edit(data));
         return true;
     }
@@ -401,22 +407,23 @@ async function handleSocialMusicCommand(interaction) {
     if (cmd === 'binhchonnhac') {
         const action = interaction.options.getString('hanh_dong');
         const res = prepareMusicPoll(interaction.guildId, interaction.channelId, interaction.user.id, action);
-        if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
-        const msg = await interaction.reply({ ...res.payload, fetchReply: true });
+        if (res.error) return interaction.reply({ content: res.error, flags: 64 });
+        await interaction.deferReply();
+        const msg = await interaction.editReply(res.payload);
         res.commit(data => msg.edit(data));
         return true;
     }
 
     if (cmd === 'nhacinfo') {
         const payload = buildSongInfoPayload(interaction.guildId);
-        if (payload.error) return interaction.reply({ content: payload.error, ephemeral: true });
+        if (payload.error) return interaction.reply({ content: payload.error, flags: 64 });
         return interaction.reply(payload);
     }
 
     if (cmd === 'phongnhac') {
         const name = interaction.options.getString('ten_phong') || '';
         const payload = await createTempVoiceRoom(interaction.guild, interaction.member, name);
-        if (payload.error) return interaction.reply({ content: payload.error, ephemeral: true });
+        if (payload.error) return interaction.reply({ content: payload.error, flags: 64 });
         return interaction.reply(payload);
     }
 
@@ -478,13 +485,13 @@ async function handleSocialMusicInteraction(interaction) {
     if (id.startsWith('soc_rain_')) {
         const rain = activeRains.get(interaction.channelId);
         if (!rain) {
-            await interaction.reply({ content: '⌛ Cơn Mưa Vàng này đã kết thúc rồi!', ephemeral: true }).catch(() => {});
+            await interaction.reply({ content: '⌛ Cơn Mưa Vàng này đã kết thúc rồi!', flags: 64 }).catch(() => {});
             return true;
         }
 
         if (id.startsWith('soc_rain_finish_')) {
             if (interaction.user.id !== rain.hostId) {
-                await interaction.reply({ content: '⚠️ Chỉ người thả Mưa Vàng mới có thể bấm Chia Ngay!', ephemeral: true }).catch(() => {});
+                await interaction.reply({ content: '⚠️ Chỉ người thả Mưa Vàng mới có thể bấm Chia Ngay!', flags: 64 }).catch(() => {});
                 return true;
             }
             await interaction.update(finalizeRain(rain)).catch(() => {});
@@ -493,15 +500,15 @@ async function handleSocialMusicInteraction(interaction) {
 
         if (id.startsWith('soc_rain_grab_')) {
             if (interaction.user.id === rain.hostId) {
-                await interaction.reply({ content: '🎁 Bạn là nhà tài trợ của cơn mưa vàng này!', ephemeral: true }).catch(() => {});
+                await interaction.reply({ content: '🎁 Bạn là nhà tài trợ của cơn mưa vàng này!', flags: 64 }).catch(() => {});
                 return true;
             }
             if (rain.grabbers.has(interaction.user.id)) {
-                await interaction.reply({ content: '✅ Bạn đã ghi danh hứng lì xì rồi, chờ hết giờ để nhận Vàng nhé!', ephemeral: true }).catch(() => {});
+                await interaction.reply({ content: '✅ Bạn đã ghi danh hứng lì xì rồi, chờ hết giờ để nhận Vàng nhé!', flags: 64 }).catch(() => {});
                 return true;
             }
             if (rain.grabbers.size >= 15) {
-                await interaction.reply({ content: '⚠️ Đã đủ tối đa 15 người hứng lì xì!', ephemeral: true }).catch(() => {});
+                await interaction.reply({ content: '⚠️ Đã đủ tối đa 15 người hứng lì xì!', flags: 64 }).catch(() => {});
                 return true;
             }
 
@@ -517,7 +524,7 @@ async function handleSocialMusicInteraction(interaction) {
     if (id.startsWith('soc_vote_')) {
         const poll = activePolls.get(interaction.channelId);
         if (!poll) {
-            await interaction.reply({ content: '⌛ Cuộc biểu quyết này đã kết thúc!', ephemeral: true }).catch(() => {});
+            await interaction.reply({ content: '⌛ Cuộc biểu quyết này đã kết thúc!', flags: 64 }).catch(() => {});
             return true;
         }
 
@@ -543,12 +550,12 @@ async function handleSocialMusicInteraction(interaction) {
 
         if (!room || !channel) {
             tempVoiceRooms.delete(channelId);
-            await interaction.reply({ content: '⚠️ Phòng thoại này đã đóng!', ephemeral: true }).catch(() => {});
+            await interaction.reply({ content: '⚠️ Phòng thoại này đã đóng!', flags: 64 }).catch(() => {});
             return true;
         }
 
         if (interaction.user.id !== room.ownerId) {
-            await interaction.reply({ content: '⚠️ Chỉ chủ phòng mới có thể điều chỉnh phòng thoại này!', ephemeral: true }).catch(() => {});
+            await interaction.reply({ content: '⚠️ Chỉ chủ phòng mới có thể điều chỉnh phòng thoại này!', flags: 64 }).catch(() => {});
             return true;
         }
 
