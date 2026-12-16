@@ -20,15 +20,15 @@ function detectSourceType(url = '', query = '') {
 function parseSearchInput(rawQuery) {
     const trimmed = String(rawQuery || '').trim();
     if (/^sc:/i.test(trimmed)) {
-        return { cleanQuery: trimmed.replace(/^sc:\s*/i, ''), forcedPrefix: 'scsearch1' };
+        return { cleanQuery: trimmed.replace(/^sc:\s*/i, ''), forcedPrefix: 'scsearch5', singleResult: true };
     }
     if (/^yt:/i.test(trimmed)) {
-        return { cleanQuery: trimmed.replace(/^yt:\s*/i, ''), forcedPrefix: 'ytsearch1' };
+        return { cleanQuery: trimmed.replace(/^yt:\s*/i, ''), forcedPrefix: 'ytsearch1', singleResult: true };
     }
     if (/^bc:/i.test(trimmed)) {
-        return { cleanQuery: trimmed.replace(/^bc:\s*/i, ''), forcedPrefix: 'bcsearch1' };
+        return { cleanQuery: trimmed.replace(/^bc:\s*/i, ''), forcedPrefix: 'bcsearch1', singleResult: true };
     }
-    return { cleanQuery: trimmed, forcedPrefix: null };
+    return { cleanQuery: trimmed, forcedPrefix: null, singleResult: true };
 }
 
 function formatDuration(seconds) {

@@ -12,23 +12,46 @@ const {
     formatDuration
 } = require('./helpers');
 
-function extractDirectStreamUrl(parsed) {
-    if (!parsed || typeof parsed !== 'object') return '';
+function extractDirectStreamInfo(parsed) {
+    if (!parsed || typeof parsed !== 'object') {
+        return { streamUrl: '', httpHeaders: null };
+    }
+
+    const baseHeaders = parsed.http_headers && typeof parsed.http_headers === 'object'
+        ? parsed.http_headers
+        : null;
+
     if (
         typeof parsed.url === 'string' &&
         /^https?:\/\//i.test(parsed.url) &&
         !/youtube\.com\/watch|soundcloud\.com\/[^/]+\/[^/]+$|bandcamp\.com\/track\//i.test(parsed.url)
     ) {
-        return parsed.url;
+        return { streamUrl: parsed.url, httpHeaders: baseHeaders };
     }
+
     if (Array.isArray(parsed.requested_formats)) {
         const audioFmt = parsed.requested_formats.find(f => f && f.acodec && f.acodec !== 'none' && f.url);
-        if (audioFmt?.url) return audioFmt.url;
+        if (audioFmt?.url) {
+            return {
+                streamUrl: audioFmt.url,
+                httpHeaders: audioFmt.http_headers || baseHeaders
+            };
+        }
     }
-    return '';
+
+    return { streamUrl: '', httpHeaders: baseHeaders };
 }
 
-function runFetchTracksOnce(query, customSearchPrefix = 'scsearch1', useFallbackClient = false) {
+function selectBestTrackFromEntries(tracks, wantSingle) {
+    if (!Array.isArray(tracks) || !tracks.length) return [];
+    if (!wantSingle) return tracks;
+
+    // Tránh chọn nhầm bản nghe thử 30s (Go+ preview) trên SoundCloud nếu có bản full
+    const fullTrack = tracks.find(t => t.durationSeconds > 40);
+    return [fullTrack || tracks[0]];
+}
+
+function runFetchTracksOnce(query, customSearchPrefix = 'scsearch5', useFallbackClient = false, wantSingle = false) {
     return new Promise((resolve, reject) => {
         const isUrl = /^https?:\/\//i.test(query);
         const isYoutubeUrl = isUrl && /youtube\.com|youtu\.be/i.test(query);
@@ -55,7 +78,8 @@ function runFetchTracksOnce(query, customSearchPrefix = 'scsearch1', useFallback
         if (!isPlaylistUrl && !isMultiSearch) {
             args.push('--format', PREFERRED_AUDIO_FORMAT, '--no-playlist');
         } else {
-            args.push('--flat-playlist', '--playlist-end', '15');
+            const limit = wantSingle ? '5' : '15';
+            args.push('--flat-playlist', '--playlist-end', limit);
         }
 
         if (isYoutubeUrl || (!isUrl && String(customSearchPrefix).startsWith('ytsearch'))) {
@@ -103,12 +127,13 @@ function runFetchTracksOnce(query, customSearchPrefix = 'scsearch1', useFallback
                             const trackUrl = v.webpage_url || v.url || (v.id && String(customSearchPrefix).startsWith('ytsearch')
                                 ? `https://www.youtube.com/watch?v=${v.id}`
                                 : '');
-                            const direct = extractDirectStreamUrl(v);
+                            const { streamUrl, httpHeaders } = extractDirectStreamInfo(v);
                             return {
                                 title: v.title || 'Không rõ tên bài hát',
                                 url: trackUrl,
-                                streamUrl: direct,
-                                streamFetchedAt: direct ? Date.now() : 0,
+                                streamUrl,
+                                httpHeaders,
+                                streamFetchedAt: streamUrl ? Date.now() : 0,
                                 source: detectSourceType(trackUrl, searchArg),
                                 durationSeconds: Number(v.duration) || 0,
                                 duration: formatDuration(v.duration),
@@ -117,16 +142,17 @@ function runFetchTracksOnce(query, customSearchPrefix = 'scsearch1', useFallback
                         })
                         .filter(t => Boolean(t.url));
                     if (!tracks.length) return reject(new Error('Danh sách trống'));
-                    return resolve(tracks);
+                    return resolve(selectBestTrackFromEntries(tracks, wantSingle));
                 }
 
                 const singleUrl = parsed.webpage_url || parsed.original_url || query;
-                const directStream = extractDirectStreamUrl(parsed);
+                const { streamUrl, httpHeaders } = extractDirectStreamInfo(parsed);
                 resolve([{
                     title: parsed.title || 'Không rõ tên bài hát',
                     url: singleUrl,
-                    streamUrl: directStream,
-                    streamFetchedAt: directStream ? Date.now() : 0,
+                    streamUrl,
+                    httpHeaders,
+                    streamFetchedAt: streamUrl ? Date.now() : 0,
                     source: defaultSource,
                     durationSeconds: Number(parsed.duration) || 0,
                     duration: formatDuration(parsed.duration),
@@ -140,44 +166,46 @@ function runFetchTracksOnce(query, customSearchPrefix = 'scsearch1', useFallback
 }
 
 async function fetchTracks(rawQuery, customSearchPrefix = null) {
-    const { cleanQuery, forcedPrefix } = parseSearchInput(rawQuery);
+    const { cleanQuery, forcedPrefix, singleResult } = parseSearchInput(rawQuery);
     const isUrl = /^https?:\/\//i.test(cleanQuery);
     const activePrefix = customSearchPrefix || forcedPrefix;
+    const isMultiExplicit = Boolean(customSearchPrefix && !String(customSearchPrefix).endsWith('1'));
 
     if (isUrl) {
         try {
-            return await runFetchTracksOnce(cleanQuery, null, false);
+            return await runFetchTracksOnce(cleanQuery, null, false, false);
         } catch (err) {
             if (/youtube\.com|youtu\.be/i.test(cleanQuery)) {
-                return runFetchTracksOnce(cleanQuery, null, true);
+                return runFetchTracksOnce(cleanQuery, null, true, false);
             }
             throw err;
         }
     }
 
     if (activePrefix) {
+        const wantOne = !isMultiExplicit && singleResult;
         try {
-            return await runFetchTracksOnce(cleanQuery, activePrefix, false);
+            return await runFetchTracksOnce(cleanQuery, activePrefix, false, wantOne);
         } catch (_) {
             const altPrefix = String(activePrefix).startsWith('scsearch')
-                ? activePrefix.replace('scsearch', 'ytsearch')
-                : activePrefix.replace(/^bcsearch|^ytsearch/, 'scsearch');
-            return runFetchTracksOnce(cleanQuery, altPrefix, false);
+                ? 'ytsearch1'
+                : 'scsearch5';
+            return runFetchTracksOnce(cleanQuery, altPrefix, false, wantOne);
         }
     }
 
-    const primarySearch = hasYoutubeCookies() ? 'ytsearch1' : 'scsearch1';
-    const secondarySearch = hasYoutubeCookies() ? 'scsearch1' : 'ytsearch1';
+    const primarySearch = hasYoutubeCookies() ? 'ytsearch1' : 'scsearch5';
+    const secondarySearch = hasYoutubeCookies() ? 'scsearch5' : 'ytsearch1';
 
     try {
-        return await runFetchTracksOnce(cleanQuery, primarySearch, false);
+        return await runFetchTracksOnce(cleanQuery, primarySearch, false, true);
     } catch (_) {
-        return runFetchTracksOnce(cleanQuery, secondarySearch, false);
+        return runFetchTracksOnce(cleanQuery, secondarySearch, false, true);
     }
 }
 
 module.exports = {
-    extractDirectStreamUrl,
+    extractDirectStreamInfo,
     runFetchTracksOnce,
     fetchTracks
 };

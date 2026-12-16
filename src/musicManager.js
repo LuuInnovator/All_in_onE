@@ -43,6 +43,42 @@ function getQueue(guildId) {
     return queues.get(guildId);
 }
 
+function getQueueStats(guildId) {
+    const queue = queues.get(guildId);
+    if (!queue || !Array.isArray(queue.songs)) {
+        return { count: 0, totalSeconds: 0, formattedTotal: '0:00' };
+    }
+    const totalSeconds = queue.songs.reduce((sum, s) => sum + (Number(s.durationSeconds) || 0), 0);
+    return {
+        count: queue.songs.length,
+        totalSeconds,
+        formattedTotal: formatDuration(totalSeconds)
+    };
+}
+
+function removeSongAt(guildId, indexOneBased) {
+    const queue = queues.get(guildId);
+    if (!queue || !Array.isArray(queue.songs) || queue.songs.length <= 1) {
+        return { error: '⚠️ Không có bài chờ nào để xóa!' };
+    }
+    const idx = Math.floor(Number(indexOneBased)) - 1;
+    if (isNaN(idx) || idx < 1 || idx >= queue.songs.length) {
+        return { error: `⚠️ Vị trí xóa phải từ **2** đến **${queue.songs.length}**!` };
+    }
+    const [removed] = queue.songs.splice(idx, 1);
+    return { ok: true, removed };
+}
+
+function clearUpcomingQueue(guildId) {
+    const queue = queues.get(guildId);
+    if (!queue || !Array.isArray(queue.songs) || queue.songs.length <= 1) {
+        return { error: '⚠️ Hàng đợi phía sau hiện đã trống!' };
+    }
+    const count = queue.songs.length - 1;
+    queue.songs = [queue.songs[0]];
+    return { ok: true, count };
+}
+
 function toggleAutoplay(guildId) {
     const queue = queues.get(guildId);
     if (!queue) return { error: '❌ Hiện không có bài hát nào đang phát!' };
@@ -88,13 +124,24 @@ function cleanupQueue(guildId) {
     if (queue.emptyTimeout) clearTimeout(queue.emptyTimeout);
     if (queue.reloadDebounceTimer) clearTimeout(queue.reloadDebounceTimer);
     if (queue.prefetchTimer) clearTimeout(queue.prefetchTimer);
+
     queue.playGeneration += 1;
+    queue.activeGeneration = -1;
     killProcesses(queue);
+    queue.currentResource = null;
+
     try {
+        queue.player.removeAllListeners();
+        queue.player.stop(true);
+    } catch (_) {}
+
+    try {
+        queue.connection.removeAllListeners();
         if (queue.connection.state.status !== VoiceConnectionStatus.Destroyed) {
             queue.connection.destroy();
         }
     } catch (_) {}
+
     queues.delete(guildId);
 }
 
@@ -110,7 +157,6 @@ function skipSong(guildId) {
     if (queue.isProcessing) return { error: '⏳ Bot đang chuyển bài, vui lòng chờ giây lát!' };
 
     queue.skipping = true;
-    queue.isReloading = false;
     killProcesses(queue);
     queue.player.stop();
     return { ok: true };
@@ -127,7 +173,7 @@ function scheduleAudioReload(guildId, retryAttempt = 0) {
         q.reloadDebounceTimer = null;
 
         if (q.isProcessing) {
-            if (retryAttempt < 6) {
+            if (retryAttempt < 8) {
                 scheduleAudioReload(guildId, retryAttempt + 1);
             }
             return;
@@ -151,16 +197,17 @@ function schedulePrefetchNextTrack(guildId, generation) {
 
         nextSong.isPrefetching = true;
         try {
-            const fetched = await runFetchTracksOnce(nextSong.url, null, false);
+            const fetched = await runFetchTracksOnce(nextSong.url, null, false, true);
             if (fetched[0]?.streamUrl) {
                 nextSong.streamUrl = fetched[0].streamUrl;
+                nextSong.httpHeaders = fetched[0].httpHeaders || null;
                 nextSong.streamFetchedAt = Date.now();
             }
         } catch (_) {
         } finally {
             nextSong.isPrefetching = false;
         }
-    }, 7000);
+    }, 6000);
 }
 
 async function seekSong(guildId, targetSeconds) {
@@ -232,7 +279,6 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
         startedAt: 0,
         seekOffsetSeconds: 0,
         isProcessing: false,
-        isReloading: false,
         isEditingEmbed: false,
         lastEmbedEditAt: 0,
         reloadDebounceTimer: null,
@@ -251,7 +297,7 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
 
     queue.progressInterval = setInterval(async () => {
         const q = queues.get(guild.id);
-        if (!q || !q.controlMessage || q.isPaused || q.isProcessing || q.isReloading || q.isEditingEmbed) return;
+        if (!q || !q.controlMessage || q.isPaused || q.isProcessing || q.isEditingEmbed) return;
         if (Date.now() - (q.lastEmbedEditAt || 0) < 3800) return;
 
         const currentSong = Array.isArray(q.songs) ? q.songs[0] : null;
@@ -323,10 +369,17 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
 
     queues.set(guild.id, queue);
 
-    player.on(AudioPlayerStatus.Idle, async () => {
+    player.on(AudioPlayerStatus.Idle, async oldState => {
         const currentQueue = queues.get(guild.id);
-        if (!currentQueue || currentQueue.isProcessing || currentQueue.isReloading) return;
-        if (currentQueue.activeGeneration !== currentQueue.playGeneration) return;
+        if (!currentQueue) return;
+
+        // Bỏ qua sự kiện Idle phát sinh từ luồng cũ đã bị thay thế khi đổi EQ / Volume / Seek
+        const endedGen = oldState?.resource?.generation;
+        if (typeof endedGen === 'number' && endedGen !== currentQueue.activeGeneration) {
+            return;
+        }
+
+        if (currentQueue.isProcessing) return;
 
         const finishedSong = currentQueue.songs[0];
 
@@ -374,7 +427,7 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
     player.on('error', error => {
         console.error('Lỗi AudioPlayer:', error.message);
         const currentQueue = queues.get(guild.id);
-        if (!currentQueue || currentQueue.isProcessing || currentQueue.isReloading) return;
+        if (!currentQueue || currentQueue.isProcessing) return;
         currentQueue.skipping = false;
         currentQueue.songs.shift();
         if (currentQueue.songs.length > 0) processQueue(guild.id, null);
@@ -388,7 +441,12 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
                 entersState(connection, VoiceConnectionStatus.Connecting, 5000)
             ]);
         } catch {
-            cleanupQueue(guild.id);
+            try {
+                connection.rejoin();
+                await entersState(connection, VoiceConnectionStatus.Ready, 5000);
+            } catch {
+                cleanupQueue(guild.id);
+            }
         }
     });
 
@@ -462,11 +520,11 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
         const isStreamFresh = song.streamUrl && (!song.streamFetchedAt || Date.now() - song.streamFetchedAt < 4 * 3600 * 1000);
         if (isStreamFresh) {
             try {
-                streamHandle = await startDirectFfmpegStream(song.streamUrl, effectiveSeek, filterChain, true);
+                streamHandle = await startDirectFfmpegStream(song.streamUrl, effectiveSeek, filterChain, true, song.httpHeaders);
             } catch (_) {
                 if (effectiveSeek > 0) {
                     try {
-                        streamHandle = await startDirectFfmpegStream(song.streamUrl, effectiveSeek, filterChain, false);
+                        streamHandle = await startDirectFfmpegStream(song.streamUrl, effectiveSeek, filterChain, false, song.httpHeaders);
                     } catch (_) {
                         song.streamUrl = '';
                     }
@@ -478,11 +536,12 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
 
         if (!streamHandle) {
             try {
-                const refreshed = await runFetchTracksOnce(song.url, null, false);
+                const refreshed = await runFetchTracksOnce(song.url, null, false, true);
                 if (refreshed[0]?.streamUrl) {
                     song.streamUrl = refreshed[0].streamUrl;
+                    song.httpHeaders = refreshed[0].httpHeaders || null;
                     song.streamFetchedAt = Date.now();
-                    streamHandle = await startDirectFfmpegStream(song.streamUrl, effectiveSeek, filterChain, true);
+                    streamHandle = await startDirectFfmpegStream(song.streamUrl, effectiveSeek, filterChain, true, song.httpHeaders);
                 }
             } catch (_) {}
         }
@@ -496,7 +555,7 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
                     try {
                         streamHandle = await startPipedYtDlpStream(song, effectiveSeek, filterChain, true);
                     } catch (_) {
-                        const scTracks = await runFetchTracksOnce(song.title, 'scsearch1', false);
+                        const scTracks = await runFetchTracksOnce(song.title, 'scsearch5', false, true);
                         if (!scTracks.length || !scTracks[0].url) throw primaryErr;
                         song = {
                             ...scTracks[0],
@@ -506,7 +565,7 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
                         };
                         queue.songs[0] = song;
                         if (song.streamUrl) {
-                            streamHandle = await startDirectFfmpegStream(song.streamUrl, effectiveSeek, filterChain, true);
+                            streamHandle = await startDirectFfmpegStream(song.streamUrl, effectiveSeek, filterChain, true, song.httpHeaders);
                         } else {
                             streamHandle = await startPipedYtDlpStream(song, effectiveSeek, filterChain, false);
                         }
@@ -530,6 +589,7 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
         const resource = createAudioResource(streamHandle.audioStream, {
             inputType: StreamType.OggOpus
         });
+        resource.generation = thisGeneration;
 
         resource.volume = {
             setVolume(newVol) {
@@ -538,7 +598,6 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
             }
         };
 
-        queue.isReloading = isReload;
         queue.ytProcess = streamHandle.ytProcess;
         queue.ffmpegProcess = streamHandle.ffmpegProcess;
         queue.currentResource = resource;
@@ -559,13 +618,6 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
 
         schedulePrefetchNextTrack(guildId, thisGeneration);
 
-        setTimeout(() => {
-            const q = queues.get(guildId);
-            if (q && q.activeGeneration === thisGeneration) {
-                q.isReloading = false;
-            }
-        }, 400);
-
         const embed = createNowPlayingEmbed(song, queue);
         const rows = createMusicControlButtons(queue);
 
@@ -585,7 +637,6 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
             killPair(oldYtProcess, oldFfmpegProcess);
         }
         queue.isProcessing = false;
-        queue.isReloading = false;
         queue.activeGeneration = thisGeneration;
         queue.textChannel.send(`❌ Không thể phát bài **${song.title}**, đang chuyển bài tiếp theo...`).catch(() => {});
         queue.songs.shift();
@@ -598,6 +649,9 @@ module.exports = {
     playSong,
     enqueuePrebuiltSongs,
     getQueue,
+    getQueueStats,
+    removeSongAt,
+    clearUpcomingQueue,
     getElapsedSeconds,
     skipSong,
     seekSong,

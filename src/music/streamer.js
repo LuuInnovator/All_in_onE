@@ -16,12 +16,32 @@ function killPair(ytProc, ffProc) {
     }
 }
 
-function buildFfmpegArgs(inputTarget, seekSec, filterChain, isDirectHttp, fastSeek = true) {
+function buildHttpHeaderArgs(httpHeaders) {
+    if (!httpHeaders || typeof httpHeaders !== 'object') return [];
+    const args = [];
+    const userAgent = httpHeaders['User-Agent'] || httpHeaders['user-agent'];
+    if (userAgent) {
+        args.push('-user_agent', String(userAgent));
+    }
+
+    const headerLines = [];
+    for (const [k, v] of Object.entries(httpHeaders)) {
+        if (!v || k.toLowerCase() === 'user-agent') continue;
+        headerLines.push(`${k}: ${String(v).replace(/[\r\n]+/g, ' ')}`);
+    }
+    if (headerLines.length > 0) {
+        args.push('-headers', `${headerLines.join('\r\n')}\r\n`);
+    }
+    return args;
+}
+
+function buildFfmpegArgs(inputTarget, seekSec, filterChain, isDirectHttp, fastSeek = true, httpHeaders = null) {
     const isHls = String(inputTarget).includes('.m3u8');
     const usePreInputSeek = seekSec > 0 && fastSeek && !isHls;
     const usePostInputSeek = seekSec > 0 && !usePreInputSeek;
 
     return [
+        ...(isDirectHttp ? buildHttpHeaderArgs(httpHeaders) : []),
         ...(isDirectHttp && !isHls ? [
             '-reconnect', '1',
             '-reconnect_streamed', '1',
@@ -48,14 +68,16 @@ function buildFfmpegArgs(inputTarget, seekSec, filterChain, isDirectHttp, fastSe
     ];
 }
 
-function startDirectFfmpegStream(streamUrl, seekSec, filterChain, fastSeek = true) {
+function startDirectFfmpegStream(streamUrl, seekSec, filterChain, fastSeek = true, httpHeaders = null) {
     return new Promise((resolve, reject) => {
-        const ffmpegArgs = buildFfmpegArgs(streamUrl, seekSec, filterChain, true, fastSeek);
+        const ffmpegArgs = buildFfmpegArgs(streamUrl, seekSec, filterChain, true, fastSeek, httpHeaders);
         const ffmpegProcess = spawn('ffmpeg', ffmpegArgs, { stdio: ['ignore', 'pipe', 'pipe'] });
         const bufferedOut = new PassThrough({ highWaterMark: 1024 * 64 });
 
-        bufferedOut.on('error', () => {});
+        // Gắn trình bắt lỗi cố định để tránh crash khi stream đóng sớm
+        ffmpegProcess.on('error', () => {});
         ffmpegProcess.stdout.on('error', () => {});
+        bufferedOut.on('error', () => {});
 
         let ffStderr = '';
         let settled = false;
@@ -73,7 +95,6 @@ function startDirectFfmpegStream(streamUrl, seekSec, filterChain, fastSeek = tru
             settled = true;
             clearTimeout(timer);
             ffmpegProcess.removeListener('close', onCloseEarly);
-            ffmpegProcess.removeListener('error', onErrorEarly);
             bufferedOut.write(chunk);
             ffmpegProcess.stdout.pipe(bufferedOut);
             resolve({ ytProcess: null, ffmpegProcess, audioStream: bufferedOut });
@@ -87,20 +108,11 @@ function startDirectFfmpegStream(streamUrl, seekSec, filterChain, fastSeek = tru
             reject(new Error(ffStderr.trim() || `ffmpeg direct thoát mã ${code}`));
         };
 
-        const onErrorEarly = err => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            ffmpegProcess.stdout.removeListener('data', onFirstChunk);
-            reject(err);
-        };
-
         ffmpegProcess.stderr.on('data', chunk => {
             if (ffStderr.length < 300) ffStderr += chunk.toString();
         });
         ffmpegProcess.stdout.once('data', onFirstChunk);
         ffmpegProcess.once('close', onCloseEarly);
-        ffmpegProcess.once('error', onErrorEarly);
     });
 }
 
@@ -127,6 +139,7 @@ function startPipedYtDlpStream(song, seekSec, filterChain, useFallbackClient = f
         }
 
         const ytProcess = spawn('yt-dlp', ytdlpArgs, { stdio: ['ignore', 'pipe', 'pipe'] });
+        ytProcess.on('error', () => {});
         ytProcess.stdout.on('error', () => {});
 
         let ytStderr = '';
@@ -145,12 +158,12 @@ function startPipedYtDlpStream(song, seekSec, filterChain, useFallbackClient = f
             settled = true;
             clearTimeout(timer);
             ytProcess.removeListener('close', onCloseEarly);
-            ytProcess.removeListener('error', onErrorEarly);
 
-            const ffmpegArgs = buildFfmpegArgs('pipe:0', seekSec, filterChain, false, false);
+            const ffmpegArgs = buildFfmpegArgs('pipe:0', seekSec, filterChain, false, false, null);
             const ffmpegProcess = spawn('ffmpeg', ffmpegArgs, { stdio: ['pipe', 'pipe', 'pipe'] });
             const bufferedOut = new PassThrough({ highWaterMark: 1024 * 64 });
 
+            ffmpegProcess.on('error', () => {});
             ffmpegProcess.stdin.on('error', () => {});
             ffmpegProcess.stdout.on('error', () => {});
             bufferedOut.on('error', () => {});
@@ -170,20 +183,11 @@ function startPipedYtDlpStream(song, seekSec, filterChain, useFallbackClient = f
             reject(new Error(ytStderr.trim() || `yt-dlp thoát mã ${code}`));
         };
 
-        const onErrorEarly = err => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            ytProcess.stdout.removeListener('data', onFirstYtChunk);
-            reject(err);
-        };
-
         ytProcess.stderr.on('data', chunk => {
             if (ytStderr.length < 400) ytStderr += chunk.toString();
         });
         ytProcess.stdout.once('data', onFirstYtChunk);
         ytProcess.once('close', onCloseEarly);
-        ytProcess.once('error', onErrorEarly);
     });
 }
 

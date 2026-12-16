@@ -78,16 +78,23 @@ function createNowPlayingEmbed(song, queue) {
         ? `\`${formatDuration(displayElapsed)} / ${song.duration}\`\n⏳ Còn: \`${formatDuration(remainingSec)}\``
         : `\`LIVE\` • Đã phát \`${formatDuration(displayElapsed)}\``;
 
-    const nextSong = Array.isArray(queue.songs) && queue.songs.length > 1 ? queue.songs[1] : null;
+    const songsList = Array.isArray(queue.songs) ? queue.songs : [];
+    const nextSong = songsList.length > 1 ? songsList[1] : null;
+    const totalQueueSec = songsList.reduce((acc, item) => acc + (Number(item.durationSeconds) || 0), 0);
+
     const descLines = [timeline];
     if (nextSong) {
         const readyBadge = nextSong.streamUrl ? ' ⚡' : '';
-        descLines.push(`⏭️ **Tiếp theo:** [${nextSong.title.slice(0, 72)}](${nextSong.url}) (\`${nextSong.duration}\`)${readyBadge}`);
+        descLines.push(`⏭️ **Tiếp theo:** [${nextSong.title.slice(0, 70)}](${nextSong.url}) (\`${nextSong.duration}\`)${readyBadge}`);
     }
+
+    const queueSummary = songsList.length > 1
+        ? ` • Hàng đợi: ${songsList.length} bài (${formatDuration(totalQueueSec)})`
+        : '';
 
     const embed = new EmbedBuilder()
         .setColor('#FF007F')
-        .setAuthor({ name: `🎶 TRÌNH PHÁT NHẠC PRO v7.0 (${sourceTag} • Opus 128k) • ${statusText}` })
+        .setAuthor({ name: `🎶 TRÌNH PHÁT NHẠC PRO v7.1 (${sourceTag} • Opus 128k) • ${statusText}` })
         .setTitle((song.title || 'Bài hát').slice(0, 250))
         .setURL(song.url)
         .setDescription(descLines.join('\n'))
@@ -96,7 +103,7 @@ function createNowPlayingEmbed(song, queue) {
             { name: '👤 Yêu cầu bởi', value: `<@${song.requesterId}>`, inline: true },
             { name: '🔊 Âm lượng / EQ / Tốc độ', value: `\`${Math.round(queue.volume * 100)}%\` | \`${queue.filter.toUpperCase()}\` | \`${speedTag}\``, inline: true }
         )
-        .setFooter({ text: `🎧 Nguồn: ${sourceTag} • Autoplay: ${queue.autoplay ? 'BẬT' : 'TẮT'} • Tiền tố: sc: / yt: / bc:` })
+        .setFooter({ text: `🎧 Nguồn: ${sourceTag} • Autoplay: ${queue.autoplay ? 'BẬT' : 'TẮT'}${queueSummary} • Tiền tố: sc: / yt: / bc:` })
         .setTimestamp();
 
     if (song.thumbnail) embed.setThumbnail(song.thumbnail);
