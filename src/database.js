@@ -98,12 +98,12 @@ function getMusicTierInfo(musicSeconds = 0) {
 }
 
 function getBandBonus(guildId, bandId) {
-    if (!bandId) return { bandName: null, bandLevel: 0, resourceBonus: 0, atkBonus: 0 };
+    if (!bandId) return { bandName: null, bandLevel: 0, totalMinutes: 0, resourceBonus: 0, atkBonus: 0 };
     const guildData = ensureGuild(guildId);
     const band = guildData.bands[bandId];
-    if (!band) return { bandName: null, bandLevel: 0, resourceBonus: 0, atkBonus: 0 };
+    if (!band) return { bandName: null, bandLevel: 0, totalMinutes: 0, resourceBonus: 0, atkBonus: 0 };
 
-    let totalMinutes = 0;
+    let totalMinutes = typeof band.bonusMinutes === 'number' ? band.bonusMinutes : 0;
     for (const memberId of band.members) {
         const m = guildData.users[memberId];
         if (m) totalMinutes += Math.floor((m.musicSeconds || 0) / 60);
@@ -140,8 +140,15 @@ function getCombatStats(u, guildId = null) {
     };
 }
 
+const GENERIC_NAMES = new Set(['Người chơi', 'Chiến binh']);
+
 function migrateUser(u, username, guildId) {
-    u.name = username;
+    if (username && (!u.name || !GENERIC_NAMES.has(username))) {
+        u.name = username;
+    } else if (!u.name) {
+        u.name = 'Người chơi';
+    }
+
     if (typeof u.level !== 'number') u.level = 1;
     if (typeof u.exp !== 'number') u.exp = 0;
     if (typeof u.gold !== 'number') u.gold = 500;
@@ -163,9 +170,16 @@ function migrateUser(u, username, guildId) {
     if (typeof u.boostUntil !== 'number') u.boostUntil = 0;
     if (typeof u.customTitle !== 'string') u.customTitle = '';
     if (!Array.isArray(u.playlist)) u.playlist = [];
+
     if (!u.bag || typeof u.bag !== 'object') {
-        u.bag = { potion: 2, chest: 0, charm: 0 };
+        u.bag = { potion: 2, chest: 0, charm: 0, ticket: 0 };
+    } else {
+        if (typeof u.bag.potion !== 'number') u.bag.potion = 0;
+        if (typeof u.bag.chest !== 'number') u.bag.chest = 0;
+        if (typeof u.bag.charm !== 'number') u.bag.charm = 0;
+        if (typeof u.bag.ticket !== 'number') u.bag.ticket = 0;
     }
+
     if (u.bandId) {
         const g = ensureGuild(guildId);
         if (!g.bands[u.bandId] || !g.bands[u.bandId].members.includes(u.id)) {
@@ -177,10 +191,10 @@ function migrateUser(u, username, guildId) {
     return u;
 }
 
-function getUser(guildId, userId, username = 'Người chơi') {
+function getUser(guildId, userId, username = null) {
     const guildData = ensureGuild(guildId);
     if (!guildData.users[userId]) {
-        guildData.users[userId] = migrateUser({ id: userId }, username, guildId);
+        guildData.users[userId] = migrateUser({ id: userId }, username || 'Người chơi', guildId);
         saveDB();
     } else {
         guildData.users[userId].id = userId;

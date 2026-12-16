@@ -31,6 +31,7 @@ function createBand(guildId, member, bandName) {
         name: cleanName,
         leaderId: member.id,
         members: [member.id],
+        bonusMinutes: 0,
         createdAt: Date.now()
     };
     u.bandId = bandId;
@@ -57,6 +58,33 @@ function joinBand(guildId, member, query) {
     u.bandId = band.id;
     saveDB();
     return { band };
+}
+
+function donateBand(guildId, member, amount) {
+    if (isNaN(amount) || amount < 100) {
+        return { error: '❌ Mức cống hiến Ban Nhạc tối thiểu là **100 🪙 Vàng** (100 🪙 = +10 phút cộng hưởng)!' };
+    }
+    const guildData = ensureGuild(guildId);
+    const u = getUser(guildId, member.id, member.user.username);
+    if (!u.bandId || !guildData.bands[u.bandId]) {
+        return { error: '⚠️ Bạn chưa gia nhập Ban Nhạc nào để cống hiến!' };
+    }
+    if (u.gold < amount) {
+        return { error: `❌ Bạn không đủ **${amount.toLocaleString()} 🪙** (Hiện có: **${u.gold.toLocaleString()} 🪙**)!` };
+    }
+
+    const band = guildData.bands[u.bandId];
+    const gainedMinutes = Math.floor(amount / 10);
+    u.gold -= amount;
+    band.bonusMinutes = (band.bonusMinutes || 0) + gainedMinutes;
+    saveDB();
+
+    const bonus = getBandBonus(guildId, band.id);
+    return {
+        band,
+        gainedMinutes,
+        bonus
+    };
 }
 
 function leaveBand(guildId, member) {
@@ -103,11 +131,11 @@ function buildBandEmbed(guildId, member) {
             .setTitle(`🎸 BAN NHẠC: ${band.name.toUpperCase()} (CẤP ${bonus.bandLevel}/10)`)
             .setDescription(
                 `• **Trưởng Ban:** <@${band.leaderId}>\n` +
-                `• **Tổng thời gian nghe nhạc toàn bang:** \`${bonus.totalMinutes} phút\`\n` +
+                `• **Tổng điểm cộng hưởng toàn bang:** \`${bonus.totalMinutes} phút\` *(Quỹ cống hiến: +${band.bonusMinutes || 0}p)*\n` +
                 `• **Buff Cộng Hưởng Toàn Bang:** **+${Math.round(bonus.resourceBonus * 100)}% Vàng/EXP** | **+${Math.round(bonus.atkBonus * 100)}% Công Kích**\n\n` +
                 `**Danh sách thành viên (${band.members.length}/15):**\n${memberLines.join('\n')}`
             )
-            .setFooter({ text: 'Mỗi 120 phút nghe nhạc cộng dồn của cả bang sẽ tăng +1 Cấp Ban Nhạc!' });
+            .setFooter({ text: 'Dùng /bang conghien <vàng> để góp vàng tăng cấp Ban Nhạc nhanh hơn!' });
     }
 
     const allBands = Object.values(guildData.bands);
@@ -167,6 +195,7 @@ function buildBandLeaderboardEmbed(guild) {
 module.exports = {
     createBand,
     joinBand,
+    donateBand,
     leaveBand,
     buildBandEmbed,
     buildBandButtons,

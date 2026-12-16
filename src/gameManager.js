@@ -47,12 +47,14 @@ function calculateDailyRewards(guildId, u) {
     const totalExp = Math.round(baseExp * totalResourceMult);
     const totalGem = 3 + (bandInfo.bandLevel >= 5 ? 1 : 0);
     const totalPotion = 1;
+    const totalTicket = 1;
 
     return {
         totalGold,
         totalGem,
         totalExp,
         totalPotion,
+        totalTicket,
         totalResourceMult,
         tierTitle: tier.title,
         bandName: bandInfo.bandName
@@ -72,6 +74,7 @@ function claimDailyReward(guildId, userId, username) {
     u.gold += rewards.totalGold;
     u.gem += rewards.totalGem;
     u.bag.potion += rewards.totalPotion;
+    u.bag.ticket += rewards.totalTicket;
     const { leveledUp } = addExp(guildId, userId, username, 120);
     saveDB();
 
@@ -81,7 +84,7 @@ function claimDailyReward(guildId, userId, username) {
         `• **+${rewards.totalGold.toLocaleString()} 🪙 Vàng**\n` +
         `• **+${rewards.totalGem} 💎 Đá Quý**\n` +
         `• **+${rewards.totalExp} EXP**\n` +
-        `• **+${rewards.totalPotion} 🧪 Bình Máu Đại**`;
+        `• **+${rewards.totalPotion} 🧪 Bình Máu Đại** & **+${rewards.totalTicket} 🎟️ Vé Quay**`;
 
     if (leveledUp) {
         desc += `\n\n🎉 **THĂNG CẤP! Bạn đã đạt Lv.${u.level} và được hồi đầy HP!**`;
@@ -148,10 +151,10 @@ function buildProfileEmbed(guildId, member) {
             { name: '⚔️ Công / 🛡️ Thủ', value: `\`${totalAtk}\` / \`${totalDef}\``, inline: true },
             { name: '🎸 Trang Bị', value: `🎸+${u.weaponLevel} | 🛡️+${u.armorLevel} | 🎣+${u.rodLevel}`, inline: true },
             { name: '💰 Tài Sản', value: `🪙 **${u.gold.toLocaleString()}** | 💎 **${u.gem}**`, inline: true },
-            { name: '📦 Túi Đồ', value: `🧪 \`${u.bag.potion}\` Bình máu`, inline: true },
+            { name: '🎒 Túi Đồ', value: `🧪\`${u.bag.potion}\` | 🧰\`${u.bag.chest}\` | 🎟️\`${u.bag.ticket}\``, inline: true },
             { name: '🔔 Nhắc Điểm Danh DM', value: u.dmRemind ? '`Đang Bật`' : '`Đang Tắt`', inline: true }
         )
-        .setFooter({ text: 'Dùng /nhacnho để bật/tắt thông báo nhắc điểm danh qua tin nhắn riêng!' });
+        .setFooter({ text: 'Bấm 🎒 Túi Đồ để mở rương & dùng vật phẩm, hoặc /nhacnho để bật/tắt nhắc DM!' });
 }
 
 function buildMusicTiersEmbed(guildId, member) {
@@ -189,11 +192,94 @@ function buildUserGameRows(userId) {
         new ButtonBuilder().setCustomId(`game_upgrade_wp:${userId}`).setLabel('🎸 Rèn Nhạc Khí').setStyle(ButtonStyle.Secondary),
         new ButtonBuilder().setCustomId(`game_upgrade_ar:${userId}`).setLabel('🛡️ Rèn Giáp').setStyle(ButtonStyle.Secondary),
         new ButtonBuilder().setCustomId(`game_gacha:${userId}`).setLabel('🎰 Vòng Quay').setStyle(ButtonStyle.Primary),
-        new ButtonBuilder().setCustomId(`game_shop:${userId}`).setLabel('🏪 Cửa Hàng').setStyle(ButtonStyle.Success),
-        new ButtonBuilder().setCustomId(`game_tiers:${userId}`).setLabel('🎵 Mốc Nhạc Đạo').setStyle(ButtonStyle.Primary)
+        new ButtonBuilder().setCustomId(`game_bag:${userId}`).setLabel('🎒 Túi Đồ').setStyle(ButtonStyle.Primary),
+        new ButtonBuilder().setCustomId(`game_shop:${userId}`).setLabel('🏪 Cửa Hàng').setStyle(ButtonStyle.Success)
     );
 
     return [row1, row2];
+}
+
+function buildBagEmbed(guildId, member) {
+    const u = getUser(guildId, member.id, member.user.username);
+    const boostMinsLeft = u.boostUntil > Date.now() ? Math.ceil((u.boostUntil - Date.now()) / 60000) : 0;
+
+    return new EmbedBuilder()
+        .setColor('#9B59B6')
+        .setTitle(`🎒 TÚI ĐỒ & KHO BÁU • ${member.user.username.toUpperCase()}`)
+        .setDescription(
+            (boostMinsLeft > 0 ? `🔥 **Hiệu ứng Bùa May Mắn x2 đang bật:** còn \`${boostMinsLeft} phút\`\n\n` : '') +
+            `• **🧪 Bình Máu Đại:** \`${u.bag.potion}\` — Hồi đầy 100% HP ngay lập tức.\n` +
+            `• **🧰 Rương Kho Báu:** \`${u.bag.chest}\` — Mở nhận ngẫu nhiên Vàng, Đá Quý & EXP.\n` +
+            `• **🧿 Bùa May Mắn x2:** \`${u.bag.charm}\` — Kích hoạt nhân đôi Vàng & EXP trong 15 phút.\n` +
+            `• **🎟️ Vé Quay May Mắn:** \`${u.bag.ticket}\` — Quay Vòng Quay miễn phí không tốn 100 🪙.`
+        );
+}
+
+function buildBagButtons(guildId, member) {
+    const u = getUser(guildId, member.id, member.user.username);
+    const row1 = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId(`bag_use_potion:${member.id}`)
+            .setLabel(`🧪 Dùng Bình Máu (${u.bag.potion})`)
+            .setStyle(ButtonStyle.Success)
+            .setDisabled(u.bag.potion <= 0),
+        new ButtonBuilder()
+            .setCustomId(`bag_use_chest:${member.id}`)
+            .setLabel(`🧰 Mở Rương (${u.bag.chest})`)
+            .setStyle(ButtonStyle.Primary)
+            .setDisabled(u.bag.chest <= 0),
+        new ButtonBuilder()
+            .setCustomId(`bag_use_charm:${member.id}`)
+            .setLabel(`🧿 Dùng Bùa x2 (${u.bag.charm})`)
+            .setStyle(ButtonStyle.Primary)
+            .setDisabled(u.bag.charm <= 0)
+    );
+    const row2 = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId(`game_tiers:${member.id}`)
+            .setLabel('🎵 Mốc Nhạc Đạo')
+            .setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder()
+            .setCustomId(`game_back:${member.id}`)
+            .setLabel('⬅️ Quay Lại Hồ Sơ')
+            .setStyle(ButtonStyle.Danger)
+    );
+    return [row1, row2];
+}
+
+function handleUseBagItem(guildId, member, itemType) {
+    const u = getUser(guildId, member.id, member.user.username);
+
+    if (itemType === 'potion') {
+        if (u.bag.potion <= 0) return { error: '❌ Bạn không có Bình Máu nào trong túi!' };
+        if (u.hp >= u.maxHp) return { error: '❤️ Máu của bạn đã đầy rồi!' };
+        u.bag.potion -= 1;
+        u.hp = u.maxHp;
+        saveDB();
+        return { message: '🧪 Đã sử dụng **Bình Máu Đại** — Hồi đầy 100% Sinh Lực!' };
+    }
+
+    if (itemType === 'chest') {
+        if (u.bag.chest <= 0) return { error: '❌ Bạn không có Rương Kho Báu nào!' };
+        u.bag.chest -= 1;
+        const winGold = 300 + Math.floor(Math.random() * 650);
+        const winGem = 1 + Math.floor(Math.random() * 4);
+        u.gold += winGold;
+        u.gem += winGem;
+        addExp(guildId, member.id, member.user.username, 150);
+        saveDB();
+        return { message: `🧰 Mở Rương Kho Báu nhận được: **+${winGold.toLocaleString()} 🪙**, **+${winGem} 💎** và **+150 EXP**!` };
+    }
+
+    if (itemType === 'charm') {
+        if (u.bag.charm <= 0) return { error: '❌ Bạn không có Bùa May Mắn nào trong túi!' };
+        u.bag.charm -= 1;
+        u.boostUntil = Math.max(Date.now(), u.boostUntil) + 15 * 60 * 1000;
+        saveDB();
+        return { message: '🔥 Đã kích hoạt **Bùa May Mắn x2 Vàng & EXP** trong 15 phút!' };
+    }
+
+    return { error: '❌ Vật phẩm không hợp lệ!' };
 }
 
 function buildShopEmbed(guildId, member) {
@@ -203,7 +289,7 @@ function buildShopEmbed(guildId, member) {
         .setTitle('🏪 CỬA HÀNG VẬT PHẨM & NÂNG CẤP')
         .setDescription(`Tài sản của bạn: **${u.gold.toLocaleString()} 🪙 Vàng** | **${u.gem} 💎 Đá Quý**`)
         .addFields(
-            { name: '🧪 Bình Máu Đại (150 🪙)', value: 'Hồi phục lập tức 100% Sinh Lực.', inline: true },
+            { name: '🧪 Bình Máu Đại (150 🪙)', value: 'Cất vào túi, hồi phục lập tức 100% Sinh Lực.', inline: true },
             { name: '🧿 Bùa May Mắn x2 (3 💎)', value: 'Nhân đôi Vàng & EXP trong 15 phút (Cộng dồn với Boost Nhạc Đạo & Ban Nhạc!).', inline: true },
             { name: '🧰 Rương Kho Báu (400 🪙)', value: 'Mở nhận ngẫu nhiên Vàng lớn, Đá Quý hoặc EXP.', inline: true },
             { name: `🎣 Nâng Cần Câu (+${u.rodLevel} → +${u.rodLevel + 1})`, value: `Giá: **${u.rodLevel * 300} 🪙** — Tăng tỉ lệ câu cá hiếm.`, inline: true },
@@ -265,7 +351,9 @@ function handleHunt(guildId, member) {
     const goldEarned = Math.round((monster.gold + Math.floor(Math.random() * 40)) * totalResourceMult);
     u.gold += goldEarned;
     const gemDrop = Math.random() < 0.25 ? 1 : 0;
+    const chestDrop = Math.random() < 0.12 ? 1 : 0;
     u.gem += gemDrop;
+    u.bag.chest += chestDrop;
 
     const { leveledUp, actualExp } = addExp(guildId, member.id, member.user.username, monster.exp);
     saveDB();
@@ -273,7 +361,8 @@ function handleHunt(guildId, member) {
     let desc = `${isCrit ? '💥 **CHÍ MẠNG ÂM SÓNG!** ' : ''}Tiêu diệt **${monster.icon} ${monster.name}** trong **${turnsToKill} hiệp**!\n` +
                `• Sát thương phải chịu: \`-${dmgTaken} HP\` (Còn \`${u.hp}/${u.maxHp} HP\`)\n` +
                `• Chiến lợi phẩm *(Boost x${totalResourceMult} từ ${tier.title})*: **+${goldEarned.toLocaleString()} 🪙** | **+${actualExp} EXP**` +
-               (gemDrop ? ` | **+${gemDrop} 💎 Đá Quý**` : '');
+               (gemDrop ? ` | **+${gemDrop} 💎**` : '') +
+               (chestDrop ? ` | **+${chestDrop} 🧰 Rương Kho Báu**` : '');
 
     if (leveledUp) {
         desc += `\n\n🎉 **CHÚC MỪNG THĂNG CẤP! Đạt Cấp ${u.level} và hồi đầy HP!**`;
@@ -376,20 +465,31 @@ function handleUpgrade(guildId, member, type) {
 
 function handleGacha(guildId, member) {
     const u = getUser(guildId, member.id, member.user.username);
-    if (u.gold < 100) return { content: '❌ Bạn cần ít nhất **100 🪙** để quay Vòng Quay May Mắn!' };
-    u.gold -= 100;
+    let costText = '';
+    if (u.bag.ticket > 0) {
+        u.bag.ticket -= 1;
+        costText = `*(Dùng **1 🎟️ Vé Quay**, còn \`${u.bag.ticket}\` vé)*\n`;
+    } else {
+        if (u.gold < 100) return { content: '❌ Bạn cần **1 🎟️ Vé Quay** hoặc **100 🪙** để quay Vòng Quay May Mắn!' };
+        u.gold -= 100;
+        costText = '*(Tiêu hao **100 🪙**)*\n';
+    }
 
     const r = Math.random();
     let msg = '';
-    if (r < 0.35) {
+    if (r < 0.30) {
         msg = '💨 Chúc bạn may mắn lần sau! Trúng ô **Hụt mất tiêu**.';
-    } else if (r < 0.70) {
+    } else if (r < 0.65) {
         u.gold += 180;
         msg = '🪙 Trúng túi vàng nhỏ! Nhận **+180 Vàng**.';
-    } else if (r < 0.90) {
+    } else if (r < 0.85) {
         u.gem += 3;
         addExp(guildId, member.id, member.user.username, 100);
-        msg = '💎 Trúng rương kho báu! Nhận **+3 Đá Quý** và **+100 EXP**.';
+        msg = '💎 Trúng rương ngọc! Nhận **+3 Đá Quý** và **+100 EXP**.';
+    } else if (r < 0.95) {
+        u.bag.charm += 1;
+        u.bag.chest += 1;
+        msg = '🎁 Trúng bộ vật phẩm! Nhận **+1 🧿 Bùa May Mắn x2** và **+1 🧰 Rương Kho Báu** vào túi!';
     } else {
         u.gold += 1500;
         u.gem += 10;
@@ -401,7 +501,7 @@ function handleGacha(guildId, member) {
         embed: new EmbedBuilder()
             .setColor('#E91E63')
             .setTitle('🎰 VÒNG QUAY MAY MẮN')
-            .setDescription(msg)
+            .setDescription(costText + msg)
     };
 }
 
@@ -413,8 +513,8 @@ function simulateRpgArena(guildId, m1, m2, bet) {
 
     const u1 = getUser(guildId, m1.id, m1.user.username);
     const u2 = getUser(guildId, m2.id, m2.user.username);
-    if (u1.gold < bet) return { error: `❌ Bạn không đủ **${bet.toLocaleString()} 🪙**!` };
-    if (u2.gold < bet) return { error: `❌ Đối thủ **${m2.user.username}** không đủ **${bet.toLocaleString()} 🪙**!` };
+    if (u1.gold < bet) return { error: `❌ **${m1.user.username}** không đủ **${bet.toLocaleString()} 🪙**!` };
+    if (u2.gold < bet) return { error: `❌ **${m2.user.username}** không đủ **${bet.toLocaleString()} 🪙**!` };
 
     const s1 = getCombatStats(u1, guildId);
     const s2 = getCombatStats(u2, guildId);
@@ -472,6 +572,35 @@ function simulateRpgArena(guildId, m1, m2, bet) {
     return { embed };
 }
 
+function transferGold(guildId, senderMember, receiverMember, amount) {
+    if (receiverMember.user.bot || senderMember.id === receiverMember.id) {
+        return { error: '❌ Không thể chuyển vàng cho chính mình hoặc Bot!' };
+    }
+    if (isNaN(amount) || amount < 10) {
+        return { error: '❌ Số vàng chuyển tối thiểu là **10 🪙**!' };
+    }
+    const sender = getUser(guildId, senderMember.id, senderMember.user.username);
+    const receiver = getUser(guildId, receiverMember.id, receiverMember.user.username);
+    if (sender.gold < amount) {
+        return { error: `❌ Bạn không đủ **${amount.toLocaleString()} 🪙** (Hiện có: **${sender.gold.toLocaleString()} 🪙**)!` };
+    }
+
+    sender.gold -= amount;
+    receiver.gold += amount;
+    saveDB();
+
+    const embed = new EmbedBuilder()
+        .setColor('#F1C40F')
+        .setTitle('💸 CHUYỂN KHOẢN VÀNG THÀNH CÔNG')
+        .setDescription(
+            `• **Người gửi:** <@${senderMember.id}> *(Còn: ${sender.gold.toLocaleString()} 🪙)*\n` +
+            `• **Người nhận:** <@${receiverMember.id}> *(Hiện có: ${receiver.gold.toLocaleString()} 🪙)*\n` +
+            `• **Số tiền chuyển:** **+${amount.toLocaleString()} 🪙**`
+        );
+
+    return { embed };
+}
+
 function buildLeaderboardEmbed(guild) {
     const top = getTopUsers(guild.id, 'level', 10);
     const lines = top.map((u, idx) => {
@@ -493,6 +622,9 @@ module.exports = {
     buildProfileEmbed,
     buildMusicTiersEmbed,
     buildUserGameRows,
+    buildBagEmbed,
+    buildBagButtons,
+    handleUseBagItem,
     buildShopEmbed,
     buildShopButtons,
     handleHunt,
@@ -501,5 +633,6 @@ module.exports = {
     handleUpgrade,
     handleGacha,
     simulateRpgArena,
+    transferGold,
     buildLeaderboardEmbed
 };

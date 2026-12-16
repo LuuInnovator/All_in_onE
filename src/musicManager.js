@@ -14,10 +14,11 @@ const { isGuildApproved, addExp, getMusicTierInfo, getCombatStats, saveDB } = re
 const queues = new Map();
 
 const AUDIO_FILTERS = {
-    off: { label: '🎛️ Hiệu ứng: Tắt', args: [] },
+    off: { label: '🎛️ EQ: Tắt', args: [] },
     bassboost: { label: '🔊 Bassboost', args: ['-af', 'bass=g=12:f=110:w=0.6'] },
     nightcore: { label: '⚡ Nightcore', args: ['-af', 'asetrate=48000*1.2,aresample=48000,atempo=1.05'] },
-    vaporwave: { label: '🌊 Slowed/Reverb', args: ['-af', 'asetrate=48000*0.85,aresample=48000'] }
+    vaporwave: { label: '🌊 Slowed', args: ['-af', 'asetrate=48000*0.85,aresample=48000'] },
+    audio8d: { label: '🌀 8D Audio', args: ['-af', 'apulsator=hz=0.125'] }
 };
 
 function getQueue(guildId) {
@@ -25,6 +26,7 @@ function getQueue(guildId) {
 }
 
 function killProcesses(queue) {
+    if (!queue) return;
     if (queue.ytProcess && !queue.ytProcess.killed) {
         try { queue.ytProcess.kill('SIGKILL'); } catch (_) {}
     }
@@ -64,16 +66,32 @@ function formatDuration(seconds) {
     return `${mins}:${String(secs).padStart(2, '0')}`;
 }
 
-function fetchVideoInfo(query) {
+function getElapsedSeconds(queue) {
+    if (!queue || !queue.startedAt) return 0;
+    const now = queue.isPaused && queue.pausedAt ? queue.pausedAt : Date.now();
+    return Math.max(0, Math.floor((now - queue.startedAt - (queue.pausedDuration || 0)) / 1000));
+}
+
+function fetchTracks(query) {
     return new Promise((resolve, reject) => {
-        const searchArg = /^https?:\/\//i.test(query) ? query : `ytsearch1:${query}`;
-        const ytdlp = spawn('yt-dlp', [
+        const isUrl = /^https?:\/\//i.test(query);
+        const isPlaylistUrl = isUrl && /[?&]list=/i.test(query) && !/[?&]v=/i.test(query);
+        const searchArg = isUrl ? query : `ytsearch1:${query}`;
+
+        const args = [
             searchArg,
             '--dump-single-json',
-            '--no-playlist',
             '--no-warnings',
             '--quiet'
-        ]);
+        ];
+
+        if (isPlaylistUrl) {
+            args.push('--flat-playlist', '--playlist-end', '15');
+        } else {
+            args.push('--no-playlist');
+        }
+
+        const ytdlp = spawn('yt-dlp', args);
 
         let stdout = '';
         let stderr = '';
@@ -85,14 +103,27 @@ function fetchVideoInfo(query) {
             if (code !== 0 || !stdout.trim()) return reject(new Error(stderr || 'Không tìm thấy bài hát'));
             try {
                 const parsed = JSON.parse(stdout);
-                const video = parsed.entries ? parsed.entries[0] : parsed;
-                if (!video) return reject(new Error('Không có kết quả'));
-                resolve({
-                    title: video.title || 'Không rõ tên bài hát',
-                    url: video.webpage_url || video.url,
-                    duration: formatDuration(video.duration),
-                    thumbnail: video.thumbnail || ''
-                });
+                if (Array.isArray(parsed.entries)) {
+                    const tracks = parsed.entries
+                        .filter(Boolean)
+                        .slice(0, 15)
+                        .map(v => ({
+                            title: v.title || 'Không rõ tên bài hát',
+                            url: v.webpage_url || (v.id ? `https://www.youtube.com/watch?v=${v.id}` : v.url),
+                            duration: formatDuration(v.duration),
+                            thumbnail: v.thumbnail || (v.thumbnails?.[0]?.url || '')
+                        }))
+                        .filter(t => Boolean(t.url));
+                    if (!tracks.length) return reject(new Error('Playlist trống'));
+                    return resolve(tracks);
+                }
+
+                resolve([{
+                    title: parsed.title || 'Không rõ tên bài hát',
+                    url: parsed.webpage_url || parsed.url,
+                    duration: formatDuration(parsed.duration),
+                    thumbnail: parsed.thumbnail || ''
+                }]);
             } catch (e) {
                 reject(e);
             }
@@ -154,13 +185,16 @@ function createMusicControlButtons(queue) {
 }
 
 function createNowPlayingEmbed(song, queue) {
+    const elapsed = formatDuration(getElapsedSeconds(queue));
+    const statusText = queue.isPaused ? '⏸️ Tạm dừng' : '▶️ Đang phát';
+
     const embed = new EmbedBuilder()
         .setColor('#FF007F')
-        .setAuthor({ name: '🎶 TRÌNH PHÁT NHẠC PRO v4.3 • TU LUYỆN ÂM LUẬT' })
+        .setAuthor({ name: `🎶 TRÌNH PHÁT NHẠC PRO v4.4 • ${statusText}` })
         .setTitle(song.title)
         .setURL(song.url)
         .addFields(
-            { name: '⏱️ Thời lượng', value: `\`${song.duration}\``, inline: true },
+            { name: '⏱️ Thời lượng', value: `\`${elapsed} / ${song.duration}\``, inline: true },
             { name: '👤 Yêu cầu bởi', value: `<@${song.requesterId}>`, inline: true },
             { name: '🔊 Âm lượng / EQ', value: `\`${Math.round(queue.volume * 100)}%\` | \`${queue.filter.toUpperCase()}\``, inline: true }
         )
@@ -207,6 +241,9 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
         volume: 1.0,
         currentResource: null,
         isPaused: false,
+        pausedAt: 0,
+        pausedDuration: 0,
+        startedAt: 0,
         isProcessing: false,
         ignoreNextIdle: false,
         skipping: false,
@@ -322,10 +359,10 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
 }
 
 async function playSong(guild, textChannel, voiceChannel, query, member) {
-    let songInfo;
+    let tracks;
     try {
-        const info = await fetchVideoInfo(query);
-        songInfo = { ...info, requesterId: member.id };
+        const rawTracks = await fetchTracks(query);
+        tracks = rawTracks.map(t => ({ ...t, requesterId: member.id }));
     } catch (err) {
         console.error('Lỗi tìm nhạc:', err.message);
         return textChannel.send('❌ Không tìm thấy bài hát hoặc lỗi `yt-dlp`. Hãy thử từ khóa khác!');
@@ -334,13 +371,24 @@ async function playSong(guild, textChannel, voiceChannel, query, member) {
     let queue = queues.get(guild.id);
 
     if (!queue) {
-        await startNewQueue(guild, textChannel, voiceChannel, [songInfo]);
+        if (tracks.length > 1) {
+            textChannel.send(`📑 Đã nạp **${tracks.length} bài hát** từ Playlist YouTube vào hàng đợi!`);
+        }
+        await startNewQueue(guild, textChannel, voiceChannel, tracks);
     } else {
-        queue.songs.push(songInfo);
-        const addedEmbed = new EmbedBuilder()
-            .setColor('#00E5FF')
-            .setDescription(`✅ Đã thêm **[${songInfo.title}](${songInfo.url})** (\`${songInfo.duration}\`) vào hàng đợi vị trí **#${queue.songs.length}**!`);
-        textChannel.send({ embeds: [addedEmbed] });
+        queue.songs.push(...tracks);
+        if (tracks.length === 1) {
+            const songInfo = tracks[0];
+            const addedEmbed = new EmbedBuilder()
+                .setColor('#00E5FF')
+                .setDescription(`✅ Đã thêm **[${songInfo.title}](${songInfo.url})** (\`${songInfo.duration}\`) vào hàng đợi vị trí **#${queue.songs.length}**!`);
+            textChannel.send({ embeds: [addedEmbed] });
+        } else {
+            const addedEmbed = new EmbedBuilder()
+                .setColor('#00E5FF')
+                .setDescription(`📑 Đã thêm **${tracks.length} bài hát** từ Playlist vào hàng đợi (Tổng: **${queue.songs.length} bài**)!`);
+            textChannel.send({ embeds: [addedEmbed] });
+        }
     }
 }
 
@@ -394,6 +442,11 @@ async function processQueue(guildId, isFilterReload = false) {
 
         queue.player.play(resource);
         queue.isPaused = false;
+        queue.pausedAt = 0;
+        if (!isFilterReload) {
+            queue.startedAt = Date.now();
+            queue.pausedDuration = 0;
+        }
         queue.isProcessing = false;
         queue.ignoreNextIdle = false;
 
@@ -423,6 +476,7 @@ module.exports = {
     playSong,
     enqueuePrebuiltSongs,
     getQueue,
+    killProcesses,
     cleanupQueue,
     cleanupAllQueues,
     processQueue,

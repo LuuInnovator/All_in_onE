@@ -3,6 +3,7 @@ const { getUser, addExp, getCombatStats, saveDB } = require('./database');
 
 const activeBosses = new Map();
 const attackCooldowns = new Map();
+const BOSS_DURATION_MS = 15 * 60 * 1000;
 
 const BOSS_POOL = [
     { name: 'Cự Long Trầm Tích', hp: 2500, goldReward: 2500, gemReward: 8, expReward: 600, icon: '🐉' },
@@ -16,14 +17,17 @@ function clearBoss(guildId) {
 
 function spawnBoss(guildId) {
     let boss = activeBosses.get(guildId);
-    if (boss && boss.hp > 0) return boss;
+    if (boss && boss.hp > 0 && Date.now() < boss.expiresAt) {
+        return boss;
+    }
 
     const template = BOSS_POOL[Math.floor(Math.random() * BOSS_POOL.length)];
     boss = {
         ...template,
         maxHp: template.hp,
         contributors: {},
-        spawnedAt: Date.now()
+        spawnedAt: Date.now(),
+        expiresAt: Date.now() + BOSS_DURATION_MS
     };
     activeBosses.set(guildId, boss);
     return boss;
@@ -33,6 +37,7 @@ function buildBossEmbed(boss) {
     const ratio = Math.max(0, Math.min(1, boss.hp / boss.maxHp));
     const filled = Math.round(ratio * 12);
     const hpBar = '🟥'.repeat(filled) + '⬛'.repeat(12 - filled);
+    const minsLeft = Math.max(0, Math.ceil((boss.expiresAt - Date.now()) / 60000));
 
     const topHitters = Object.entries(boss.contributors)
         .sort((a, b) => b[1] - a[1])
@@ -44,9 +49,10 @@ function buildBossEmbed(boss) {
         .setColor(boss.hp > 0 ? '#E74C3C' : '#2ECC71')
         .setTitle(`${boss.icon} BOSS THẾ GIỚI: ${boss.name.toUpperCase()}`)
         .setDescription(
-            `**Sinh lực Boss:** \`${boss.hp.toLocaleString()} / ${boss.maxHp.toLocaleString()} HP\`\n` +
+            `**Sinh lực Boss:** \`${boss.hp.toLocaleString()} / ${boss.maxHp.toLocaleString()} HP\` ${boss.hp > 0 ? `*(Rút lui sau ${minsLeft}p)*` : ''}\n` +
             `${hpBar}\n\n` +
-            `**Phần thưởng chia theo sát thương:** **${boss.goldReward.toLocaleString()} 🪙** | **${boss.gemReward} 💎** | **${boss.expReward} EXP**\n\n` +
+            `**Quỹ thưởng chia theo sát thương:** **${boss.goldReward.toLocaleString()} 🪙** | **${boss.gemReward} 💎** | **${boss.expReward} EXP**\n` +
+            `**Thưởng Đòn Kết Liễu:** **+20% Vàng**, **+2 💎** & **+1 🎟️ Vé Quay**\n\n` +
             `**Top Sát Thương:**\n${topHitters}`
         )
         .setFooter({ text: 'Sát thương được cộng hưởng từ Nhạc Khí, Cảnh Giới Âm Nhạc & Ban Nhạc!' });
@@ -64,8 +70,9 @@ function buildBossButton(disabled = false) {
 
 function attackBoss(guildId, member) {
     const boss = activeBosses.get(guildId);
-    if (!boss || boss.hp <= 0) {
-        return { error: '⚠️ Hiện không có Boss nào đang xuất hiện! Hãy gõ `/boss` hoặc `!boss` để triệu hồi.' };
+    if (!boss || boss.hp <= 0 || Date.now() >= boss.expiresAt) {
+        activeBosses.delete(guildId);
+        return { error: '⚠️ Boss đã biến mất hoặc chưa xuất hiện! Hãy gõ `/boss` hoặc `!boss` để triệu hồi Boss mới.' };
     }
 
     const cdKey = `${guildId}:${member.id}`;
@@ -93,18 +100,28 @@ function attackBoss(guildId, member) {
         const rewardLines = [];
 
         for (const [uid, dmg] of Object.entries(boss.contributors)) {
+            const isKiller = uid === member.id;
             const share = Math.max(0.1, dmg / totalDamage);
-            const participant = getUser(guildId, uid, 'Chiến binh');
+            const participant = getUser(guildId, uid);
             const { totalResourceMult } = getCombatStats(participant, guildId);
 
-            const goldGain = Math.round(boss.goldReward * share * totalResourceMult);
-            const gemGain = Math.max(1, Math.round(boss.gemReward * share));
+            let goldGain = Math.round(boss.goldReward * share * totalResourceMult);
+            let gemGain = Math.max(1, Math.round(boss.gemReward * share));
             const expGain = Math.round(boss.expReward * share);
+
+            if (isKiller) {
+                goldGain = Math.round(goldGain * 1.2);
+                gemGain += 2;
+                participant.bag.ticket += 1;
+            }
 
             participant.gold += goldGain;
             participant.gem += gemGain;
-            addExp(guildId, uid, participant.name, expGain);
-            rewardLines.push(`• <@${uid}>: **+${goldGain.toLocaleString()} 🪙** | **+${gemGain} 💎** | **+${expGain} EXP**`);
+            addExp(guildId, uid, null, expGain);
+
+            rewardLines.push(
+                `• <@${uid}>${isKiller ? ' 👑*(Kết liễu)*' : ''}: **+${goldGain.toLocaleString()} 🪙** | **+${gemGain} 💎** | **+${expGain} EXP**${isKiller ? ' | **+1 🎟️**' : ''}`
+            );
         }
         saveDB();
 
