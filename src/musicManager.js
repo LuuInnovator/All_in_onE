@@ -40,6 +40,21 @@ function toggleAutoplay(guildId) {
     return { ok: true, autoplay: queue.autoplay };
 }
 
+function shuffleQueue(guildId) {
+    const queue = queues.get(guildId);
+    if (!queue || queue.songs.length <= 2) {
+        return { error: '⚠️ Cần ít nhất 3 bài trong hàng đợi để xáo trộn!' };
+    }
+    const current = queue.songs[0];
+    const rest = queue.songs.slice(1);
+    for (let i = rest.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [rest[i], rest[j]] = [rest[j], rest[i]];
+    }
+    queue.songs = [current, ...rest];
+    return { ok: true, count: rest.length };
+}
+
 function killProcesses(queue) {
     if (!queue) return;
     if (queue.ytProcess && !queue.ytProcess.killed) {
@@ -139,11 +154,30 @@ function fetchTracks(query, customSearchPrefix = 'ytsearch1') {
         const ytdlp = spawn('yt-dlp', args);
         let stdout = '';
         let stderr = '';
+        let settled = false;
+
+        const timer = setTimeout(() => {
+            if (!settled) {
+                settled = true;
+                try { ytdlp.kill('SIGKILL'); } catch (_) {}
+                reject(new Error('Quá thời gian tìm kiếm YouTube (Timeout)'));
+            }
+        }, 18000);
+
         ytdlp.stdout.on('data', chunk => (stdout += chunk));
         ytdlp.stderr.on('data', chunk => (stderr += chunk));
 
-        ytdlp.on('error', err => reject(err));
+        ytdlp.on('error', err => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            reject(err);
+        });
+
         ytdlp.on('close', code => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
             if (code !== 0 || !stdout.trim()) return reject(new Error(stderr || 'Không tìm thấy bài hát'));
             try {
                 const parsed = JSON.parse(stdout);
@@ -190,7 +224,7 @@ function fetchTracks(query, customSearchPrefix = 'ytsearch1') {
 function resolveStreamUrl(song) {
     return new Promise((resolve, reject) => {
         if (song.disableDirectUrl) return reject(new Error('Direct URL disabled'));
-        if (song.streamUrl && Date.now() - (song.streamUrlFetchedAt || 0) < 2 * 3600 * 1000) {
+        if (song.streamUrl && Date.now() - (song.streamUrlFetchedAt || 0) < 90 * 60 * 1000) {
             return resolve(song.streamUrl);
         }
 
@@ -209,11 +243,30 @@ function resolveStreamUrl(song) {
 
         let stdout = '';
         let stderr = '';
+        let settled = false;
+
+        const timer = setTimeout(() => {
+            if (!settled) {
+                settled = true;
+                try { ytdlp.kill('SIGKILL'); } catch (_) {}
+                reject(new Error('Timeout resolveStreamUrl'));
+            }
+        }, 12000);
+
         ytdlp.stdout.on('data', chunk => (stdout += chunk));
         ytdlp.stderr.on('data', chunk => (stderr += chunk));
 
-        ytdlp.on('error', err => reject(err));
+        ytdlp.on('error', err => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
+            reject(err);
+        });
+
         ytdlp.on('close', code => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timer);
             const directUrl = stdout.trim().split(/\r?\n/)[0];
             if (code !== 0 || !directUrl) {
                 return reject(new Error(stderr || 'Không lấy được streamUrl'));
@@ -290,8 +343,8 @@ function createNowPlayingEmbed(song, queue) {
 
     const embed = new EmbedBuilder()
         .setColor('#FF007F')
-        .setAuthor({ name: `🎶 TRÌNH PHÁT NHẠC PRO v5.0 • ${statusText}` })
-        .setTitle(song.title)
+        .setAuthor({ name: `🎶 TRÌNH PHÁT NHẠC PRO v6.0 • ${statusText}` })
+        .setTitle(song.title.slice(0, 250))
         .setURL(song.url)
         .setDescription(`${timeline}`)
         .addFields(
@@ -299,7 +352,7 @@ function createNowPlayingEmbed(song, queue) {
             { name: '👤 Yêu cầu bởi', value: `<@${song.requesterId}>`, inline: true },
             { name: '🔊 Âm lượng / EQ / Auto', value: `\`${Math.round(queue.volume * 100)}%\` | \`${queue.filter.toUpperCase()}\` | \`${queue.autoplay ? 'AUTO ON' : 'AUTO OFF'}\``, inline: true }
         )
-        .setFooter({ text: '💡 Dùng /seek để tua • /autoplay để tự nối nhạc • Bấm 🔄 làm mới!' })
+        .setFooter({ text: '💡 /seek để tua • /filter chỉnh EQ • /autoplay tự nối nhạc' })
         .setTimestamp();
 
     if (song.thumbnail) embed.setThumbnail(song.thumbnail);
@@ -333,7 +386,8 @@ async function enqueuePrebuiltSongs(guild, textChannel, voiceChannel, songList, 
         requesterId: member.id,
         streamUrl: null,
         streamUrlFetchedAt: 0,
-        disableDirectUrl: false
+        disableDirectUrl: false,
+        retryCount: 0
     }));
     let queue = queues.get(guild.id);
 
@@ -363,6 +417,7 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
         connection,
         player,
         songs: [...initialSongs],
+        playedHistory: [],
         loop: 'off',
         autoplay: false,
         filter: 'off',
@@ -446,26 +501,33 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
         const finishedSong = currentQueue.songs[0];
         const playedDuration = getElapsedSeconds(currentQueue);
 
-        // Tự động phục hồi nếu bài hát ngắt sớm bất thường do YouTube 403
+        // Phục hồi nếu bài hát ngắt sớm giữa chừng (do YouTube 403/410 hoặc đứt CDN)
         if (
             finishedSong &&
             !currentQueue.skipping &&
-            !finishedSong.retriedPipe &&
-            finishedSong.durationSeconds > 20 &&
-            playedDuration < 4
+            (finishedSong.retryCount || 0) < 2 &&
+            finishedSong.durationSeconds > 15 &&
+            playedDuration < finishedSong.durationSeconds - 6
         ) {
-            finishedSong.retriedPipe = true;
+            finishedSong.retryCount = (finishedSong.retryCount || 0) + 1;
             finishedSong.disableDirectUrl = true;
             finishedSong.streamUrl = null;
-            return processQueue(guild.id, 0);
+            const resumeFrom = playedDuration >= 4 ? playedDuration : 0;
+            return processQueue(guild.id, resumeFrom);
+        }
+
+        if (finishedSong?.url) {
+            currentQueue.playedHistory.push(finishedSong.url);
+            if (currentQueue.playedHistory.length > 20) currentQueue.playedHistory.shift();
         }
 
         if (currentQueue.skipping) {
             currentQueue.skipping = false;
             currentQueue.songs.shift();
         } else if (currentQueue.loop === 'song' && finishedSong) {
-            // Giữ nguyên bài hiện tại
+            finishedSong.retryCount = 0;
         } else if (currentQueue.loop === 'queue' && finishedSong) {
+            finishedSong.retryCount = 0;
             currentQueue.songs.shift();
             currentQueue.songs.push(finishedSong);
         } else {
@@ -474,8 +536,10 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
 
         if (currentQueue.songs.length === 0 && currentQueue.autoplay && finishedSong) {
             try {
-                const candidates = await fetchTracks(`${finishedSong.title} audio`, 'ytsearch3');
-                const nextAuto = candidates.find(c => c.url !== finishedSong.url) || candidates[0];
+                const candidates = await fetchTracks(`${finishedSong.title} audio`, 'ytsearch8');
+                const unseen = candidates.filter(c => !currentQueue.playedHistory.includes(c.url));
+                const pool = unseen.length ? unseen : candidates.filter(c => c.url !== finishedSong.url);
+                const nextAuto = pool.length ? pool[Math.floor(Math.random() * Math.min(3, pool.length))] : null;
                 if (nextAuto) {
                     nextAuto.requesterId = finishedSong.requesterId;
                     currentQueue.songs.push(nextAuto);
@@ -520,7 +584,7 @@ async function playSong(guild, textChannel, voiceChannel, query, member) {
     let tracks;
     try {
         const rawTracks = await fetchTracks(query);
-        tracks = rawTracks.map(t => ({ ...t, requesterId: member.id }));
+        tracks = rawTracks.map(t => ({ ...t, requesterId: member.id, retryCount: 0 }));
     } catch (err) {
         console.error('Lỗi tìm nhạc:', err.message);
         return textChannel.send('❌ Không tìm thấy bài hát hoặc YouTube tạm chặn kết nối. Hãy thử từ khóa khác!');
@@ -610,6 +674,7 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
             ], { stdio: ['ignore', 'pipe', 'pipe'] });
 
             const ffmpegArgs = [
+                ...(canSeek ? ['-ss', String(seekSec)] : []),
                 '-i', 'pipe:0',
                 '-vn',
                 '-ac', '2',
@@ -635,17 +700,12 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
         });
         ffmpegProcess.on('error', err => console.error('Lỗi ffmpeg:', err.message));
         ffmpegProcess.on('close', code => {
+            const q = queues.get(guildId);
+            if (!q || q.activeGeneration !== thisGeneration) return;
             if (code !== 0 && code !== null && ffStderr.trim()) {
                 console.error(`ffmpeg thoát mã ${code}:`, ffStderr.trim());
                 song.streamUrl = null;
-                if (usedDirectUrl && ffStderr.includes('403')) {
-                    song.disableDirectUrl = true;
-                    const q = queues.get(guildId);
-                    if (q && q.songs[0] === song && !q.isProcessing) {
-                        q.isReloading = true;
-                        processQueue(guildId, getElapsedSeconds(q));
-                    }
-                }
+                if (usedDirectUrl) song.disableDirectUrl = true;
             }
         });
 
@@ -663,7 +723,7 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
         queue.pausedAt = 0;
         queue.pausedDuration = 0;
         queue.speedRate = selectedFilter.speed || 1.0;
-        queue.seekOffsetSeconds = usedDirectUrl && canSeek ? seekSec : 0;
+        queue.seekOffsetSeconds = canSeek ? seekSec : 0;
         queue.startedAt = Date.now();
         queue.activeGeneration = thisGeneration;
         queue.isProcessing = false;
@@ -673,7 +733,7 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
             if (q && q.activeGeneration === thisGeneration) {
                 q.isReloading = false;
             }
-        }, 400);
+        }, 450);
 
         const embed = createNowPlayingEmbed(song, queue);
         const rows = createMusicControlButtons(queue);
@@ -707,6 +767,7 @@ module.exports = {
     skipSong,
     seekSong,
     toggleAutoplay,
+    shuffleQueue,
     killProcesses,
     cleanupQueue,
     cleanupAllQueues,

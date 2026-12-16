@@ -109,4 +109,13 @@ const HUNT_ZONES = [
     }
 ];
 
-module.exports = { MUSIC_TIERS, ACHIEVEMENTS, HUNT_ZONES };
+const TITLE_CATALOG = [
+    { key: 'novice_bard', label: '🎵 Lãng Khách Phòng Trà', reqText: 'Mặc định cho mọi người chơi', check: () => true },
+    { key: 'night_owl', label: '🌙 Cú Đêm Thưởng Nhạc', reqText: 'Nghe nhạc tích lũy 60 phút', check: u => Math.floor((u.musicSeconds || 0) / 60) >= 60 },
+    { key: 'arena_slayer', label: '⚔️ Kiếm Khách Nhạc Đạo', reqText: 'Đạt Cấp Độ Lv.10', check: u => (u.level || 1) >= 10 },
+    { key: 'symphony_lord', label: '🎹 Nhạc Trưởng Giao Hưởng', reqText: 'Nghe nhạc tích lũy 480 phút', check: u => Math.floor((u.musicSeconds || 0) / 60) >= 480 },
+    { key: 'tycoon', label: '💎 Phú Hào Thiên Âm', reqText: 'Sở hữu 25,000 Vàng', check: u => (u.gold || 0) >= 25000 },
+    { key: 'supreme', label: '👑 Độc Cô Cầu Bại', reqText: 'Đạt Cấp Độ Lv.25 & Nhạc Khí +10', check: u => (u.level || 1) >= 25 && (u.weaponLevel || 1) >= 10 }
+];
+
+module.exports = { MUSIC_TIERS, ACHIEVEMENTS, HUNT_ZONES, TITLE_CATALOG };

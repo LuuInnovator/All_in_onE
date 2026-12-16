@@ -1,9 +1,10 @@
 const fs = require('fs');
 const path = require('path');
-const { MUSIC_TIERS, ACHIEVEMENTS } = require('./config/gameConfig');
+const { MUSIC_TIERS, ACHIEVEMENTS, TITLE_CATALOG } = require('./config/gameConfig');
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
 const DB_PATH = path.join(DATA_DIR, 'database.json');
+const BACKUP_PATH = path.join(DATA_DIR, 'database.backup.json');
 
 if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
@@ -11,29 +12,62 @@ if (!fs.existsSync(DATA_DIR)) {
 
 let db = { approvedGuilds: [], guilds: {} };
 
-if (fs.existsSync(DB_PATH)) {
+function loadDatabaseFile(filePath) {
+    if (!fs.existsSync(filePath)) return null;
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+        approvedGuilds: Array.isArray(parsed.approvedGuilds) ? parsed.approvedGuilds : [],
+        guilds: parsed.guilds && typeof parsed.guilds === 'object' ? parsed.guilds : {}
+    };
+}
+
+try {
+    const loaded = loadDatabaseFile(DB_PATH);
+    if (loaded) {
+        db = loaded;
+        fs.copyFileSync(DB_PATH, BACKUP_PATH);
+    }
+} catch (err) {
+    console.error('⚠️ database.json lỗi định dạng, thử khôi phục từ bản sao lưu:', err.message);
     try {
-        const parsed = JSON.parse(fs.readFileSync(DB_PATH, 'utf8'));
-        db.approvedGuilds = Array.isArray(parsed.approvedGuilds) ? parsed.approvedGuilds : [];
-        db.guilds = parsed.guilds && typeof parsed.guilds === 'object' ? parsed.guilds : {};
-    } catch (err) {
-        console.error('Lỗi đọc database.json, khởi tạo lại:', err.message);
+        const recovered = loadDatabaseFile(BACKUP_PATH);
+        if (recovered) {
+            db = recovered;
+            fs.writeFileSync(DB_PATH, JSON.stringify(db, null, 2), 'utf8');
+            console.log('✅ Đã khôi phục thành công từ database.backup.json!');
+        }
+    } catch (backupErr) {
+        console.error('❌ Không thể đọc bản sao lưu, khởi tạo dữ liệu mới:', backupErr.message);
     }
 }
 
 let saveTimer = null;
+function writeDBAtomic() {
+    try {
+        const tmpPath = `${DB_PATH}.tmp`;
+        fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
+        fs.renameSync(tmpPath, DB_PATH);
+    } catch (err) {
+        console.error('Lỗi lưu database.json:', err.message);
+    }
+}
+
 function saveDB() {
     if (saveTimer) return;
     saveTimer = setTimeout(() => {
         saveTimer = null;
-        try {
-            const tmpPath = `${DB_PATH}.tmp`;
-            fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
-            fs.renameSync(tmpPath, DB_PATH);
-        } catch (err) {
-            console.error('Lỗi lưu database.json:', err.message);
-        }
-    }, 300);
+        writeDBAtomic();
+    }, 250);
+}
+
+function flushDB() {
+    if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = null;
+    }
+    writeDBAtomic();
 }
 
 function getTodayKey() {
@@ -156,17 +190,17 @@ function trackQuestProgress(u, type, amount = 1) {
 function migrateUser(u, username, guildId) {
     if (username) u.name = username;
     if (!u.name) u.name = 'Người chơi';
-    if (typeof u.level !== 'number') u.level = 1;
-    if (typeof u.exp !== 'number') u.exp = 0;
-    if (typeof u.maxHp !== 'number') u.maxHp = 100;
-    if (typeof u.hp !== 'number') u.hp = u.maxHp;
-    if (typeof u.atk !== 'number') u.atk = 10;
-    if (typeof u.def !== 'number') u.def = 5;
-    if (typeof u.gold !== 'number') u.gold = 300;
-    if (typeof u.gem !== 'number') u.gem = 0;
-    if (typeof u.weaponLevel !== 'number') u.weaponLevel = 1;
-    if (typeof u.armorLevel !== 'number') u.armorLevel = 1;
-    if (typeof u.rodLevel !== 'number') u.rodLevel = 1;
+    if (typeof u.level !== 'number' || isNaN(u.level)) u.level = 1;
+    if (typeof u.exp !== 'number' || isNaN(u.exp)) u.exp = 0;
+    if (typeof u.maxHp !== 'number' || isNaN(u.maxHp)) u.maxHp = 100;
+    if (typeof u.hp !== 'number' || isNaN(u.hp)) u.hp = u.maxHp;
+    if (typeof u.atk !== 'number' || isNaN(u.atk)) u.atk = 10;
+    if (typeof u.def !== 'number' || isNaN(u.def)) u.def = 5;
+    if (typeof u.gold !== 'number' || isNaN(u.gold)) u.gold = 300;
+    if (typeof u.gem !== 'number' || isNaN(u.gem)) u.gem = 0;
+    if (typeof u.weaponLevel !== 'number' || isNaN(u.weaponLevel)) u.weaponLevel = 1;
+    if (typeof u.armorLevel !== 'number' || isNaN(u.armorLevel)) u.armorLevel = 1;
+    if (typeof u.rodLevel !== 'number' || isNaN(u.rodLevel)) u.rodLevel = 1;
     if (typeof u.lastDaily !== 'number') u.lastDaily = 0;
     if (typeof u.lastDailyRemind !== 'number') u.lastDailyRemind = 0;
     if (typeof u.dmRemind !== 'boolean') u.dmRemind = true;
@@ -259,8 +293,10 @@ module.exports = {
     addExp,
     getTopUsers,
     saveDB,
+    flushDB,
     MUSIC_TIERS,
     ACHIEVEMENTS,
+    TITLE_CATALOG,
     getMusicTierInfo,
     getBandBonus,
     getCombatStats,

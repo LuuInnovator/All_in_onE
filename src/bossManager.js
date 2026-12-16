@@ -2,6 +2,7 @@ const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('
 const { getUser, addExp, getCombatStats, saveDB } = require('./database');
 
 const activeBosses = new Map();
+const BOSS_TTL_MS = 30 * 60 * 1000;
 
 const BOSS_POOL = [
     { name: '👹 Ma Vương Hỗn Âm', maxHp: 3500, goldPool: 3000, exp: 300 },
@@ -11,7 +12,9 @@ const BOSS_POOL = [
 
 function spawnBoss(guildId) {
     const existing = activeBosses.get(guildId);
-    if (existing && existing.hp > 0) return existing;
+    if (existing && existing.hp > 0 && Date.now() - existing.spawnedAt < BOSS_TTL_MS) {
+        return existing;
+    }
 
     const template = BOSS_POOL[Math.floor(Math.random() * BOSS_POOL.length)];
     const boss = {
@@ -20,6 +23,7 @@ function spawnBoss(guildId) {
         hp: template.maxHp,
         goldPool: template.goldPool,
         exp: template.exp,
+        spawnedAt: Date.now(),
         damageMap: {}
     };
     activeBosses.set(guildId, boss);
@@ -63,7 +67,8 @@ function buildBossButton(disabled = false) {
 
 function attackBoss(guildId, member) {
     const boss = activeBosses.get(guildId);
-    if (!boss || boss.hp <= 0) {
+    if (!boss || boss.hp <= 0 || Date.now() - boss.spawnedAt >= BOSS_TTL_MS) {
+        activeBosses.delete(guildId);
         return { error: '❌ Hiện không có World Boss nào đang xuất hiện! Hãy gõ `/boss` hoặc `!boss` để triệu hồi.' };
     }
 
@@ -83,7 +88,8 @@ function attackBoss(guildId, member) {
     const logMsg = `⚔️ <@${member.id}> tung đòn gây **${dmg.toLocaleString()} sát thương**${isCrit ? ' 💥 **(CHÍ MẠNG!)**' : ''} lên **${boss.name}**!`;
 
     if (boss.hp <= 0) {
-        const entries = Object.entries(boss.damageMap);
+        activeBosses.delete(guildId);
+        const entries = Object.entries(boss.damageMap).sort((a, b) => b[1] - a[1]);
         const totalDmg = entries.reduce((sum, [, d]) => sum + d, 0) || 1;
         const rewardLines = entries.map(([uid, d]) => {
             const share = Math.max(0.1, d / totalDmg);
@@ -96,12 +102,16 @@ function attackBoss(guildId, member) {
             return `• <@${uid}>: **+${goldGain.toLocaleString()} 🪙** + **1 📦 Rương**`;
         });
         saveDB();
-        activeBosses.delete(guildId);
+
+        const displayedRewards = rewardLines.slice(0, 15);
+        if (rewardLines.length > 15) {
+            displayedRewards.push(`*...và ${rewardLines.length - 15} người chơi khác đã nhận quà!*`);
+        }
 
         const winEmbed = new EmbedBuilder()
             .setColor('#2ECC71')
             .setTitle(`🎉 ${boss.name.toUpperCase()} ĐÃ BỊ HẠ GỤC!`)
-            .setDescription(`**Phân chia chiến lợi phẩm:**\n${rewardLines.join('\n')}`);
+            .setDescription(`**Phân chia chiến lợi phẩm:**\n${displayedRewards.join('\n')}`);
 
         return { boss, logMsg, winEmbed };
     }

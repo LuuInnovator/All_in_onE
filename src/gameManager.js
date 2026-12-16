@@ -6,6 +6,7 @@ const {
     saveDB,
     MUSIC_TIERS,
     ACHIEVEMENTS,
+    TITLE_CATALOG,
     getMusicTierInfo,
     getCombatStats,
     ensureDailyQuests,
@@ -94,7 +95,7 @@ function buildProfileEmbed(guildId, member) {
             { name: '🎧 Nghe Nhạc', value: `\`${tierInfo.minutes} phút\``, inline: true },
             { name: '🔥 Hệ Số Tài Nguyên', value: `\`x${stats.totalResourceMult}\` (Bùa: ${boostRemain})`, inline: true }
         )
-        .setFooter({ text: `Ban nhạc: ${stats.bandInfo.bandName ? `${stats.bandInfo.bandName} (Lv.${stats.bandInfo.bandLevel})` : 'Chưa gia nhập'}` });
+        .setFooter({ text: `Ban nhạc: ${stats.bandInfo.bandName ? `${stats.bandInfo.bandName} (Lv.${stats.bandInfo.bandLevel})` : 'Chưa gia nhập'} • Dùng /danhhieu để đổi danh hiệu` });
 }
 
 function buildUserGameRows(userId) {
@@ -116,11 +117,61 @@ function buildUserGameRows(userId) {
 
     const row3 = new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId(`game_tiers:${userId}`).setLabel('🎶 Cảnh Giới').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId(`game_titles:${userId}`).setLabel('🏷️ Danh Hiệu').setStyle(ButtonStyle.Secondary),
         new ButtonBuilder().setCustomId(`game_bag:${userId}`).setLabel('🎒 Túi Đồ').setStyle(ButtonStyle.Secondary),
         new ButtonBuilder().setCustomId(`game_shop:${userId}`).setLabel('🏪 Cửa Hàng').setStyle(ButtonStyle.Secondary)
     );
 
     return [row1, row2, row3];
+}
+
+function buildTitlesEmbed(guildId, member) {
+    const u = getUser(guildId, member.id, member.user.username);
+    const catalog = Array.isArray(TITLE_CATALOG) ? TITLE_CATALOG : [];
+    const lines = catalog.map(t => {
+        const unlocked = t.check(u);
+        const equipped = u.customTitle === t.label;
+        const status = equipped ? '✅ **[ĐANG ĐEO]**' : unlocked ? '🔓 Đã mở khóa' : '🔒 Chưa mở';
+        return `${status} **${t.label}** — *${t.reqText}*`;
+    });
+
+    return new EmbedBuilder()
+        .setColor('#E91E63')
+        .setTitle('🏷️ BỘ SƯU TẬP DANH HIỆU NHẠC ĐẠO')
+        .setDescription(
+            `Danh hiệu hiện tại: **${u.customTitle || 'Chưa trang bị'}**\n\n` +
+            lines.join('\n')
+        );
+}
+
+function buildTitlesButtons(guildId, member) {
+    const u = getUser(guildId, member.id, member.user.username);
+    const catalog = Array.isArray(TITLE_CATALOG) ? TITLE_CATALOG : [];
+    const unlocked = catalog.filter(t => t.check(u)).slice(0, 4);
+
+    const row = new ActionRowBuilder();
+    for (const t of unlocked) {
+        row.addComponents(
+            new ButtonBuilder()
+                .setCustomId(`title_equip:${t.key}:${member.id}`)
+                .setLabel(t.label.slice(0, 20))
+                .setStyle(u.customTitle === t.label ? ButtonStyle.Success : ButtonStyle.Primary)
+        );
+    }
+    row.addComponents(new ButtonBuilder().setCustomId(`game_back:${member.id}`).setLabel('⬅️ Quay Lại').setStyle(ButtonStyle.Secondary));
+    return [row];
+}
+
+function equipTitle(guildId, member, titleKey) {
+    const u = getUser(guildId, member.id, member.user.username);
+    const catalog = Array.isArray(TITLE_CATALOG) ? TITLE_CATALOG : [];
+    const item = catalog.find(t => t.key === titleKey);
+    if (!item) return { error: '❌ Danh hiệu không tồn tại!' };
+    if (!item.check(u)) return { error: `🔒 Bạn chưa đạt điều kiện mở khóa danh hiệu **${item.label}**!` };
+
+    u.customTitle = item.label;
+    saveDB();
+    return { message: `🏷️ Đã trang bị danh hiệu **${item.label}**!` };
 }
 
 function handleHunt(guildId, member) {
@@ -696,12 +747,13 @@ function buildLeaderboardEmbed(guild, sortBy = 'level') {
 
     const lines = top.map((u, idx) => {
         const medal = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `**#${idx + 1}**`;
+        const titleTag = u.customTitle ? ` *(${u.customTitle})*` : '';
         const val = sortBy === 'gold'
             ? `${(u.gold || 0).toLocaleString()} 🪙`
             : sortBy === 'music'
                 ? `${Math.floor((u.musicSeconds || 0) / 60)} phút`
                 : `Lv.${u.level || 1} (${Math.floor((u.musicSeconds || 0) / 60)}p nhạc)`;
-        return `${medal} <@${u.id}> — **${val}**`;
+        return `${medal} <@${u.id}>${titleTag} — **${val}**`;
     });
 
     return new EmbedBuilder()
@@ -717,6 +769,9 @@ module.exports = {
     buildAchievementsEmbed,
     buildAchievementsButtons,
     claimAchievementReward,
+    buildTitlesEmbed,
+    buildTitlesButtons,
+    equipTitle,
     buildUserGameRows,
     buildQuestsEmbed,
     buildQuestsButtons,

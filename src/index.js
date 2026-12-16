@@ -12,8 +12,8 @@ const {
 } = require('discord.js');
 const { handleInteraction } = require('./handlers/interactionHandler');
 const { handleMessage } = require('./handlers/messageHandler');
-const { cleanupAllQueues } = require('./musicManager');
-const { getApprovedGuilds, getAllGuilds, saveDB } = require('./database');
+const { cleanupQueue, cleanupAllQueues } = require('./musicManager');
+const { getApprovedGuilds, getAllGuilds, saveDB, flushDB } = require('./database');
 
 const TOKEN = (process.env.DISCORD_TOKEN || '').trim();
 if (!TOKEN) {
@@ -42,6 +42,24 @@ const commands = [
     new SlashCommandBuilder()
         .setName('autoplay')
         .setDescription('Bật/Tắt chế độ tự động phát bài liên quan khi hết hàng đợi'),
+    new SlashCommandBuilder()
+        .setName('filter')
+        .setDescription('Chọn hiệu ứng âm thanh EQ cho bài hát đang phát')
+        .addStringOption(o =>
+            o.setName('hieu_ung')
+                .setDescription('Chế độ EQ')
+                .setRequired(true)
+                .addChoices(
+                    { name: '🎛️ Tắt hiệu ứng', value: 'off' },
+                    { name: '🔊 Bassboost', value: 'bassboost' },
+                    { name: '⚡ Nightcore', value: 'nightcore' },
+                    { name: '🌊 Slowed / Vaporwave', value: 'vaporwave' },
+                    { name: '🌀 8D Audio', value: 'audio8d' }
+                )
+        ),
+    new SlashCommandBuilder()
+        .setName('shuffle')
+        .setDescription('Xáo trộn ngẫu nhiên danh sách bài hát đang chờ'),
     new SlashCommandBuilder()
         .setName('seek')
         .setDescription('Tua bài hát hiện tại tới số giây mong muốn')
@@ -79,6 +97,7 @@ const commands = [
         .addIntegerOption(o => o.setName('vi_tri').setDescription('Số thứ tự bài trong hàng đợi').setRequired(true).setMinValue(1)),
     new SlashCommandBuilder().setName('playlist').setDescription('Xem và phát Playlist cá nhân đã lưu'),
     new SlashCommandBuilder().setName('rpg').setDescription('Mở bảng nhân vật RPG & Nhạc Đạo'),
+    new SlashCommandBuilder().setName('danhhieu').setDescription('Mở kho Danh Hiệu Nhạc Đạo để trang bị'),
     new SlashCommandBuilder().setName('nhiemvu').setDescription('Xem và nhận thưởng Nhiệm Vụ Hằng Ngày'),
     new SlashCommandBuilder().setName('thanhtuu').setDescription('Xem và nhận thưởng Thành Tựu'),
     new SlashCommandBuilder().setName('tui').setDescription('Mở túi đồ vật phẩm của bạn'),
@@ -196,7 +215,7 @@ async function registerSlashCommands(applicationId) {
     for (let attempt = 1; attempt <= 2; attempt++) {
         try {
             await rest.put(Routes.applicationCommands(applicationId), { body: commands });
-            console.log('🚀 Đã đồng bộ Slash Commands v5.0 toàn cầu thành công!');
+            console.log('🚀 Đã đồng bộ Slash Commands v6.0 toàn cầu thành công!');
             return;
         } catch (err) {
             console.error(`⚠️ Lần ${attempt} đồng bộ Slash Commands thất bại:`, err.message);
@@ -254,16 +273,33 @@ client.once('clientReady', async () => {
     startDailyReminderLoop();
 });
 
+client.on('voiceStateUpdate', (oldState, newState) => {
+    if (oldState.id === client.user?.id && oldState.channelId && !newState.channelId) {
+        cleanupQueue(oldState.guild.id);
+    }
+});
+
 client.on('interactionCreate', interaction => handleInteraction(interaction, client));
 client.on('messageCreate', message => handleMessage(message, client));
 
+process.on('unhandledRejection', err => {
+    console.error('⚠️ Unhandled Rejection:', err?.message || err);
+});
+
+process.on('uncaughtException', err => {
+    console.error('🔥 Uncaught Exception:', err?.message || err);
+    flushDB();
+});
+
 process.on('SIGINT', () => {
     cleanupAllQueues();
+    flushDB();
     process.exit(0);
 });
 
 process.on('SIGTERM', () => {
     cleanupAllQueues();
+    flushDB();
     process.exit(0);
 });
 

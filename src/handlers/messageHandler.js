@@ -1,12 +1,16 @@
 const {
     playSong,
     getQueue,
+    getElapsedSeconds,
     skipSong,
     seekSong,
     toggleAutoplay,
+    shuffleQueue,
     cleanupQueue,
+    processQueue,
     createMusicControlButtons,
-    createNowPlayingEmbed
+    createNowPlayingEmbed,
+    AUDIO_FILTERS
 } = require('../musicManager');
 const {
     isGuildApproved,
@@ -22,6 +26,8 @@ const {
     buildMusicTiersEmbed,
     buildAchievementsEmbed,
     buildAchievementsButtons,
+    buildTitlesEmbed,
+    buildTitlesButtons,
     buildUserGameRows,
     buildQuestsEmbed,
     buildQuestsButtons,
@@ -59,6 +65,11 @@ const {
 const { createArenaChallenge, createPvpChallenge, isOwner } = require('./interactionHandler');
 
 const PREFIX = '!';
+
+function extractNumberArg(parts) {
+    const token = parts.find(p => /^\d+$/.test(p));
+    return token ? parseInt(token, 10) : NaN;
+}
 
 async function handleMessage(message, client) {
     try {
@@ -106,9 +117,9 @@ async function handleMessage(message, client) {
                 return message.reply('⛔ Chỉ chủ sở hữu bot (`OWNER_ID`) mới có quyền dùng lệnh này!');
             }
             const target = message.mentions.users.first();
-            const type = (parts[1] || '').toLowerCase();
-            const amount = parseInt(parts[2], 10);
-            if (!target || !['gold', 'gem', 'ticket'].includes(type) || isNaN(amount) || amount <= 0) {
+            const type = parts.find(p => ['gold', 'gem', 'ticket'].includes(p.toLowerCase()))?.toLowerCase();
+            const amount = extractNumberArg(parts);
+            if (!target || !type || isNaN(amount) || amount <= 0) {
                 return message.reply('⚠️ Cú pháp: `!give @user <gold|gem|ticket> <số_lượng>`');
             }
             const u = getUser(message.guild.id, target.id, target.username);
@@ -138,6 +149,25 @@ async function handleMessage(message, client) {
             if (!queue) return message.reply('❌ Hiện không có bài hát nào đang phát!');
             const res = toggleAutoplay(message.guild.id);
             return message.reply(res.autoplay ? '📻 **Đã BẬT Autoplay!**' : '⏹️ **Đã TẮT Autoplay!**');
+        }
+
+        if (cmd === 'filter' || cmd === 'eq') {
+            const queue = getQueue(message.guild.id);
+            if (!queue || !queue.songs.length) return message.reply('❌ Hiện không có bài hát nào đang phát!');
+            const mode = (parts[0] || '').toLowerCase();
+            if (!AUDIO_FILTERS[mode]) {
+                return message.reply(`⚠️ Hiệu ứng hợp lệ: \`${Object.keys(AUDIO_FILTERS).join('`, `')}\``);
+            }
+            const resumeAt = getElapsedSeconds(queue);
+            queue.filter = mode;
+            await processQueue(message.guild.id, resumeAt);
+            return message.reply(`🎛️ Đã chuyển EQ sang: **${AUDIO_FILTERS[mode].label}**!`);
+        }
+
+        if (cmd === 'shuffle' || cmd === 'tron') {
+            const res = shuffleQueue(message.guild.id);
+            if (res.error) return message.reply(res.error);
+            return message.reply(`🔀 Đã xáo trộn ngẫu nhiên **${res.count} bài hát** trong hàng đợi!`);
         }
 
         if (cmd === 'skip' || cmd === 's') {
@@ -175,7 +205,7 @@ async function handleMessage(message, client) {
         }
 
         if (cmd === 'seek') {
-            const sec = parseInt(parts[0], 10);
+            const sec = extractNumberArg(parts);
             const res = await seekSong(message.guild.id, sec);
             if (res.error) return message.reply(res.error);
             return message.reply(`⏩ Đã tua bài hát tới mốc **${res.formatted}**!`);
@@ -184,7 +214,7 @@ async function handleMessage(message, client) {
         if (cmd === 'vol' || cmd === 'volume') {
             const queue = getQueue(message.guild.id);
             if (!queue) return message.reply('❌ Hiện không có bài hát nào đang phát!');
-            const pct = parseInt(parts[0], 10);
+            const pct = extractNumberArg(parts);
             if (isNaN(pct) || pct < 10 || pct > 200) {
                 return message.reply('⚠️ Nhập mức âm lượng từ **10** đến **200**!');
             }
@@ -213,7 +243,7 @@ async function handleMessage(message, client) {
 
         if (cmd === 'xoa') {
             const queue = getQueue(message.guild.id);
-            const idx = parseInt(parts[0], 10);
+            const idx = extractNumberArg(parts);
             if (!queue || !Array.isArray(queue.songs) || isNaN(idx) || idx < 1 || idx >= queue.songs.length) {
                 return message.reply('⚠️ Vị trí xóa không hợp lệ!');
             }
@@ -229,6 +259,13 @@ async function handleMessage(message, client) {
             return message.reply({
                 embeds: [buildProfileEmbed(message.guild.id, message.member)],
                 components: buildUserGameRows(message.member.id)
+            });
+        }
+
+        if (cmd === 'danhhieu' || cmd === 'title') {
+            return message.reply({
+                embeds: [buildTitlesEmbed(message.guild.id, message.member)],
+                components: buildTitlesButtons(message.guild.id, message.member)
             });
         }
 
@@ -376,21 +413,21 @@ async function handleMessage(message, client) {
 
         if (cmd === 'dautruong') {
             const opponent = message.mentions.members.first();
-            const bet = parseInt(parts[1], 10);
+            const bet = extractNumberArg(parts);
             if (!opponent || isNaN(bet)) return message.reply('⚠️ Cú pháp: `!dautruong @doi_thu <tiền_cược>`');
             return message.reply(createArenaChallenge(message.guild.id, message.member, opponent, bet));
         }
 
         if (cmd === 'pvp') {
             const opponent = message.mentions.members.first();
-            const bet = parseInt(parts[1], 10);
+            const bet = extractNumberArg(parts);
             if (!opponent || isNaN(bet)) return message.reply('⚠️ Cú pháp: `!pvp @doi_thu <tiền_cược>`');
             return message.reply(createPvpChallenge(message.guild.id, message.member, opponent, bet));
         }
 
         if (cmd === 'chuyenvang') {
             const receiver = message.mentions.members.first();
-            const amount = parseInt(parts[1], 10);
+            const amount = extractNumberArg(parts);
             if (!receiver || isNaN(amount)) return message.reply('⚠️ Cú pháp: `!chuyenvang @nguoi_nhan <số_vàng>`');
             const res = transferGold(message.guild.id, message.member, receiver, amount);
             if (res.error) return message.reply(res.error);
@@ -399,14 +436,14 @@ async function handleMessage(message, client) {
 
         if (cmd === 'taixiu' || cmd === 'tx') {
             const choice = parts[0];
-            const bet = parseInt(parts[1], 10);
+            const bet = extractNumberArg(parts);
             if (!choice || isNaN(bet)) return message.reply('⚠️ Cú pháp: `!tx <tai|xiu> <tiền_cược>`');
             return message.reply(playTaiXiu(message.guild.id, message.member, choice, bet));
         }
 
         if (cmd === 'baucua' || cmd === 'bc') {
             const pick = parts[0];
-            const bet = parseInt(parts[1], 10);
+            const bet = extractNumberArg(parts);
             if (!pick || isNaN(bet)) return message.reply('⚠️ Cú pháp: `!bc <bau|cua|tom|ca|ga|nai> <tiền_cược>`');
             return message.reply(playBauCua(message.guild.id, message.member, pick, bet));
         }

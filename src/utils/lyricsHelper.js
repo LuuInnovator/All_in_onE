@@ -1,6 +1,11 @@
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
 const { getUser, saveDB } = require('../database');
 
+function clipTitle(str, max = 65) {
+    const s = String(str || 'Không rõ tên bài hát');
+    return s.length > max ? `${s.slice(0, max - 3)}...` : s;
+}
+
 async function fetchLyricsEmbed(query) {
     const cleanQuery = (query || '').trim();
     if (!cleanQuery) {
@@ -27,7 +32,7 @@ async function fetchLyricsEmbed(query) {
 
         return new EmbedBuilder()
             .setColor('#9B59B6')
-            .setTitle(`🎤 LỜI BÀI HÁT: ${match.trackName || cleanQuery}`)
+            .setTitle(`🎤 LỜI BÀI HÁT: ${clipTitle(match.trackName || cleanQuery, 180)}`)
             .setAuthor({ name: match.artistName || 'Nghệ sĩ' })
             .setDescription(clipped || '_Không có nội dung lời._');
     } catch (_) {
@@ -43,14 +48,14 @@ function buildQueueEmbed(queue) {
     const upcoming = songs.slice(1, 11);
 
     const listText = upcoming.length
-        ? upcoming.map((s, idx) => `**${idx + 1}.** [${s.title}](${s.url}) (\`${s.duration}\`)`).join('\n')
+        ? upcoming.map((s, idx) => `**${idx + 1}.** [${clipTitle(s.title)}](${s.url}) (\`${s.duration}\`)`).join('\n')
         : '_Không có bài hát nào đang chờ phía sau._';
 
     return new EmbedBuilder()
         .setColor('#00E5FF')
         .setTitle(`📜 DANH SÁCH CHỜ (${songs.length} BÀI)`)
         .setDescription(
-            `**▶️ Đang phát:** ${current ? `[${current.title}](${current.url}) (\`${current.duration}\`)` : 'Trống'}\n` +
+            `**▶️ Đang phát:** ${current ? `[${clipTitle(current.title)}](${current.url}) (\`${current.duration}\`)` : 'Trống'}\n` +
             `**🔁 Chế độ lặp:** \`${(queue?.loop || 'off').toUpperCase()}\` | **📻 Autoplay:** \`${queue?.autoplay ? 'BẬT' : 'TẮT'}\`\n\n` +
             `**Tiếp theo:**\n${listText}`
         );
@@ -61,7 +66,7 @@ function buildPlaylistPayload(guildId, member) {
     const list = Array.isArray(u.playlist) ? u.playlist : [];
 
     const lines = list.length
-        ? list.map((s, i) => `**${i + 1}.** [${s.title}](${s.url}) (\`${s.duration || 'N/A'}\`)`).join('\n')
+        ? list.map((s, i) => `**${i + 1}.** [${clipTitle(s.title, 58)}](${s.url}) (\`${s.duration || 'N/A'}\`)`).join('\n')
         : '_Playlist của bạn đang trống. Hãy bấm nút **❤️ Lưu** trên trình phát nhạc để thêm bài!_';
 
     const embed = new EmbedBuilder()
@@ -173,16 +178,16 @@ function playBauCua(guildId, member, pick, bet) {
 function buildHelpEmbed() {
     return new EmbedBuilder()
         .setColor('#00E5FF')
-        .setTitle('📖 HƯỚNG DẪN BOT NHẠC & RPG v5.0')
+        .setTitle('📖 HƯỚNG DẪN BOT NHẠC & RPG v6.0')
         .setDescription('Hỗ trợ đầy đủ cả **Slash Command (`/`)** và **Prefix (`!`)**:')
         .addFields(
             {
                 name: '🎶 Trình Phát Nhạc',
-                value: '`/play` (`!p`) • `/skip` • `/stop` • `/queue` (`!q`) • `/nowplaying` (`!np`) • `/seek` • `/volume` (`!vol`) • `/loop` • `/autoplay` • `/lyrics` • `/playlist` (`!pl`)'
+                value: '`/play` (`!p`) • `/skip` • `/stop` • `/queue` (`!q`) • `/nowplaying` (`!np`) • `/seek` • `/volume` (`!vol`) • `/loop` • `/filter` • `/shuffle` • `/autoplay` • `/lyrics` • `/playlist` (`!pl`)'
             },
             {
-                name: '⚔️ Nhập Vai & Khu Vực Săn',
-                value: '`/rpg` (`!rpg`) • `!hunt` • `!mine` • `!fish` • `!heal` • `!daily` • `!upgrade wp/ar` • `!gacha` • `/tui` • `/nhiemvu` • `/thanhtuu` • `/nhacdao`'
+                name: '⚔️ Nhập Vai & Danh Hiệu',
+                value: '`/rpg` (`!rpg`) • `!hunt` • `!mine` • `!fish` • `!heal` • `!daily` • `!upgrade wp/ar` • `!gacha` • `/tui` • `/nhiemvu` • `/thanhtuu` • `/danhhieu` • `/nhacdao`'
             },
             {
                 name: '🎸 Ban Nhạc & Đấu Trường',

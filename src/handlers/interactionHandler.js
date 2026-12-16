@@ -7,6 +7,7 @@ const {
     skipSong,
     seekSong,
     toggleAutoplay,
+    shuffleQueue,
     cleanupQueue,
     processQueue,
     createMusicControlButtons,
@@ -28,6 +29,9 @@ const {
     buildAchievementsEmbed,
     buildAchievementsButtons,
     claimAchievementReward,
+    buildTitlesEmbed,
+    buildTitlesButtons,
+    equipTitle,
     buildUserGameRows,
     buildQuestsEmbed,
     buildQuestsButtons,
@@ -71,6 +75,7 @@ const {
 const OWNER_ID = (process.env.OWNER_ID || '').trim();
 const pvpGames = new Map();
 const arenaChallenges = new Map();
+const activeChallengers = new Set();
 const EPH = MessageFlags.Ephemeral;
 
 function isOwner(userId) {
@@ -82,6 +87,9 @@ function createArenaChallenge(guildId, challengerMember, opponentMember, bet) {
         return { content: '❌ Không thể khiêu chiến chính mình hoặc Bot!' };
     }
     if (isNaN(bet) || bet < 50) return { content: '❌ Tiền cược Đấu Trường tối thiểu là **50 🪙**!' };
+    if (activeChallengers.has(challengerMember.id)) {
+        return { content: '⏳ Bạn đang có một lời thách đấu chưa kết thúc, vui lòng chờ hết 60s!' };
+    }
 
     const u1 = getUser(guildId, challengerMember.id, challengerMember.user.username);
     const u2 = getUser(guildId, opponentMember.id, opponentMember.user.username);
@@ -89,8 +97,13 @@ function createArenaChallenge(guildId, challengerMember, opponentMember, bet) {
     if (u2.gold < bet) return { content: `❌ Đối thủ **${opponentMember.user.username}** không đủ **${bet.toLocaleString()} 🪙**!` };
 
     const duelId = `${Date.now()}_${challengerMember.id}`;
+    activeChallengers.add(challengerMember.id);
     arenaChallenges.set(duelId, { guildId, p1: challengerMember.id, p2: opponentMember.id, bet });
-    setTimeout(() => arenaChallenges.delete(duelId), 60000);
+    setTimeout(() => {
+        if (arenaChallenges.delete(duelId)) {
+            activeChallengers.delete(challengerMember.id);
+        }
+    }, 60000);
 
     const row = new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId(`arena_accept:${duelId}`).setLabel('⚔️ Chấp Nhận Giao Đấu').setStyle(ButtonStyle.Danger),
@@ -114,6 +127,9 @@ function createPvpChallenge(guildId, challenger, opponent, bet) {
         return { content: '❌ Bạn không thể thách đấu chính mình hoặc Bot!' };
     }
     if (isNaN(bet) || bet < 20) return { content: '❌ Mức cược PvP tối thiểu là **20 🪙**!' };
+    if (activeChallengers.has(challenger.id)) {
+        return { content: '⏳ Bạn đang có một lời thách đấu chưa kết thúc, vui lòng chờ hết 60s!' };
+    }
 
     const u1 = getUser(guildId, challenger.id, challenger.user.username);
     const u2 = getUser(guildId, opponent.id, opponent.user.username);
@@ -121,6 +137,7 @@ function createPvpChallenge(guildId, challenger, opponent, bet) {
     if (u2.gold < bet) return { content: `❌ Đối thủ **${opponent.user.username}** không đủ **${bet.toLocaleString()} 🪙** để theo kèo!` };
 
     const matchId = `${Date.now()}_${challenger.id}`;
+    activeChallengers.add(challenger.id);
     pvpGames.set(matchId, {
         guildId,
         p1: challenger.id,
@@ -130,7 +147,11 @@ function createPvpChallenge(guildId, challenger, opponent, bet) {
         bet,
         moves: {}
     });
-    setTimeout(() => pvpGames.delete(matchId), 60000);
+    setTimeout(() => {
+        if (pvpGames.delete(matchId)) {
+            activeChallengers.delete(challenger.id);
+        }
+    }, 60000);
 
     const row = new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId(`pvp:${matchId}:keo`).setLabel('✌️ Kéo').setStyle(ButtonStyle.Primary),
@@ -258,9 +279,31 @@ async function handleInteraction(interaction, client) {
                 const res = toggleAutoplay(interaction.guild.id);
                 await interaction.reply(
                     res.autoplay
-                        ? '📻 **Đã BẬT Autoplay!** Bot sẽ tự tìm và phát tiếp bài hát liên quan khi hết hàng đợi.'
+                        ? '📻 **Đã BẬT Autoplay!** Bot sẽ tự tìm và phát tiếp bài hát mới khi hết hàng đợi.'
                         : '⏹️ **Đã TẮT Autoplay!**'
                 );
+            } else if (commandName === 'filter') {
+                const queue = getQueue(interaction.guild.id);
+                if (!queue || !queue.songs.length) return interaction.reply({ content: '❌ Hiện không có bài hát nào đang phát!', flags: EPH });
+                if (!interaction.member.voice.channel || interaction.member.voice.channel.id !== queue.voiceChannel.id) {
+                    return interaction.reply({ content: '🔊 Bạn phải ở cùng kênh thoại với bot!', flags: EPH });
+                }
+                if (queue.isProcessing) return interaction.reply({ content: '⏳ Bot đang xử lý luồng nhạc, chờ chút nhé!', flags: EPH });
+                const mode = interaction.options.getString('hieu_ung');
+                const resumeAt = getElapsedSeconds(queue);
+                queue.filter = AUDIO_FILTERS[mode] ? mode : 'off';
+                await interaction.deferReply();
+                await processQueue(interaction.guild.id, resumeAt);
+                await interaction.editReply(`🎛️ Đã chuyển hiệu ứng EQ sang: **${AUDIO_FILTERS[queue.filter].label}**!`);
+            } else if (commandName === 'shuffle') {
+                const queue = getQueue(interaction.guild.id);
+                if (!queue) return interaction.reply({ content: '❌ Hiện không có bài hát nào đang phát!', flags: EPH });
+                if (!interaction.member.voice.channel || interaction.member.voice.channel.id !== queue.voiceChannel.id) {
+                    return interaction.reply({ content: '🔊 Bạn phải ở cùng kênh thoại với bot!', flags: EPH });
+                }
+                const res = shuffleQueue(interaction.guild.id);
+                if (res.error) return interaction.reply({ content: res.error, flags: EPH });
+                await interaction.reply(`🔀 Đã xáo trộn ngẫu nhiên **${res.count} bài hát** trong hàng đợi!`);
             } else if (commandName === 'seek') {
                 const queue = getQueue(interaction.guild.id);
                 if (!queue) return interaction.reply({ content: '❌ Hiện không có bài hát nào đang phát!', flags: EPH });
@@ -343,6 +386,11 @@ async function handleInteraction(interaction, client) {
                 await interaction.reply({
                     embeds: [buildProfileEmbed(interaction.guild.id, interaction.member)],
                     components: buildUserGameRows(interaction.member.id)
+                });
+            } else if (commandName === 'danhhieu') {
+                await interaction.reply({
+                    embeds: [buildTitlesEmbed(interaction.guild.id, interaction.member)],
+                    components: buildTitlesButtons(interaction.guild.id, interaction.member)
                 });
             } else if (commandName === 'nhiemvu') {
                 await interaction.reply({
@@ -534,17 +582,9 @@ async function handleInteraction(interaction, client) {
                         components: createMusicControlButtons(queue)
                     });
                 } else if (id === 'music_shuffle') {
-                    if (queue.songs.length <= 2) {
-                        return interaction.reply({ content: '⚠️ Cần ít nhất 3 bài trong hàng đợi để trộn!', flags: EPH });
-                    }
-                    const current = queue.songs[0];
-                    const rest = queue.songs.slice(1);
-                    for (let i = rest.length - 1; i > 0; i--) {
-                        const j = Math.floor(Math.random() * (i + 1));
-                        [rest[i], rest[j]] = [rest[j], rest[i]];
-                    }
-                    queue.songs = [current, ...rest];
-                    await interaction.reply({ content: '🔀 Đã xáo trộn ngẫu nhiên danh sách bài chờ!', flags: EPH });
+                    const res = shuffleQueue(interaction.guild.id);
+                    if (res.error) return interaction.reply({ content: res.error, flags: EPH });
+                    await interaction.reply({ content: `🔀 Đã xáo trộn ngẫu nhiên **${res.count} bài chờ**!`, flags: EPH });
                 } else if (id === 'music_vol_down' || id === 'music_vol_up') {
                     const delta = id === 'music_vol_up' ? 0.2 : -0.2;
                     queue.volume = Math.max(0.2, Math.min(2.0, Number((queue.volume + delta).toFixed(1))));
@@ -637,6 +677,7 @@ async function handleInteraction(interaction, client) {
                 }
 
                 arenaChallenges.delete(duelId);
+                activeChallengers.delete(duel.p1);
                 if (action === 'arena_decline') {
                     return interaction.update({
                         content: `🏳️ <@${duel.p2}> đã từ chối lời khiêu chiến Đấu Trường của <@${duel.p1}>.`,
@@ -674,6 +715,7 @@ async function handleInteraction(interaction, client) {
                 }
 
                 pvpGames.delete(matchId);
+                activeChallengers.delete(match.p1);
 
                 const u1 = getUser(match.guildId, match.p1, match.p1Name);
                 const u2 = getUser(match.guildId, match.p2, match.p2Name);
@@ -717,6 +759,20 @@ async function handleInteraction(interaction, client) {
                     );
 
                 await interaction.update({ embeds: [resEmbed], components: [] });
+            }
+
+            if (id.startsWith('title_equip:')) {
+                const [, titleKey, ownerId] = id.split(':');
+                if (ownerId && interaction.user.id !== ownerId) {
+                    return interaction.reply({ content: '⚠️ Đây là bảng Danh Hiệu của người khác!', flags: EPH });
+                }
+                const res = equipTitle(interaction.guild.id, interaction.member, titleKey);
+                if (res.error) return interaction.reply({ content: res.error, flags: EPH });
+                const notice = new EmbedBuilder().setColor('#2ECC71').setDescription(res.message);
+                await interaction.update({
+                    embeds: [buildTitlesEmbed(interaction.guild.id, interaction.member), notice],
+                    components: buildTitlesButtons(interaction.guild.id, interaction.member)
+                });
             }
 
             if (id.startsWith('ach_claim:')) {
@@ -783,6 +839,11 @@ async function handleInteraction(interaction, client) {
                     await interaction.update({
                         embeds: [buildAchievementsEmbed(guildId, member)],
                         components: buildAchievementsButtons(guildId, member)
+                    });
+                } else if (action === 'game_titles') {
+                    await interaction.update({
+                        embeds: [buildTitlesEmbed(guildId, member)],
+                        components: buildTitlesButtons(guildId, member)
                     });
                 } else if (action.startsWith('quest_claim_')) {
                     const questKey = action.replace('quest_claim_', '');
