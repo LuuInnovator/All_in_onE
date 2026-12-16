@@ -1,4 +1,6 @@
 require('dotenv').config();
+const fs = require('fs');
+const path = require('path');
 const {
     Client,
     GatewayIntentBits,
@@ -8,7 +10,8 @@ const {
     EmbedBuilder,
     ActionRowBuilder,
     ButtonBuilder,
-    ButtonStyle
+    ButtonStyle,
+    PermissionsBitField
 } = require('discord.js');
 const { handleInteraction } = require('./handlers/interactionHandler');
 const { handleMessage } = require('./handlers/messageHandler');
@@ -44,6 +47,196 @@ if (!TOKEN) {
     process.exit(1);
 }
 
+// ==========================================
+// BỘ LỌC PHÂN LUỒNG LỆNH THEO KÊNH (/kenhlenh)
+// ==========================================
+const RULES_FILE = path.join(__dirname, '..', 'data', 'channel_rules.json');
+let channelRules = {};
+
+function loadChannelRules() {
+    try {
+        if (fs.existsSync(RULES_FILE)) {
+            channelRules = JSON.parse(fs.readFileSync(RULES_FILE, 'utf8')) || {};
+        }
+    } catch (_) {
+        channelRules = {};
+    }
+}
+
+function saveChannelRules() {
+    try {
+        const dir = path.dirname(RULES_FILE);
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+        fs.writeFileSync(RULES_FILE, JSON.stringify(channelRules, null, 2), 'utf8');
+    } catch (err) {
+        console.error('⚠️ Lỗi lưu channel_rules.json:', err.message);
+    }
+}
+
+loadChannelRules();
+
+const GROUP_LABELS = {
+    nhac: '🎵 Âm Nhạc & Phòng Thoại',
+    rpg: '⚔️ RPG & Tu Luyện',
+    minigame: '🕹️ Mini-Game & Mưa Vàng',
+    rpg_game: '⚔️🕹️ RPG + Mini-Game',
+    tatca: '🌐 Tất Cả Lệnh Bot'
+};
+
+const SLASH_GROUPS = {
+    play: 'nhac',
+    autoplay: 'nhac',
+    '247': 'nhac',
+    hengio: 'nhac',
+    filter: 'nhac',
+    shuffle: 'nhac',
+    seek: 'nhac',
+    nowplaying: 'nhac',
+    lyrics: 'nhac',
+    volume: 'nhac',
+    loop: 'nhac',
+    skip: 'nhac',
+    stop: 'nhac',
+    queue: 'nhac',
+    xoa: 'nhac',
+    playlist: 'nhac',
+    nhacinfo: 'nhac',
+    binhchonnhac: 'nhac',
+    phongnhac: 'nhac',
+
+    rpg: 'rpg',
+    danhhieu: 'rpg',
+    nhiemvu: 'rpg',
+    thanhtuu: 'rpg',
+    tui: 'rpg',
+    nhacdao: 'rpg',
+    nhacnho: 'rpg',
+    bang: 'rpg',
+    dautruong: 'rpg',
+    chuyenvang: 'rpg',
+    boss: 'rpg',
+    top: 'rpg',
+
+    minigame: 'minigame',
+    muavang: 'minigame',
+
+    help: 'admin',
+    duyetserver: 'admin',
+    give: 'admin',
+    kenhlenh: 'admin'
+};
+
+const PREFIX_GROUPS = {
+    play: 'nhac',
+    p: 'nhac',
+    skip: 'nhac',
+    stop: 'nhac',
+    queue: 'nhac',
+    q: 'nhac',
+    np: 'nhac',
+    nowplaying: 'nhac',
+    lyrics: 'nhac',
+    volume: 'nhac',
+    vol: 'nhac',
+    loop: 'nhac',
+    seek: 'nhac',
+    shuffle: 'nhac',
+    filter: 'nhac',
+    eq: 'nhac',
+    autoplay: 'nhac',
+    '247': 'nhac',
+    hengio: 'nhac',
+    xoa: 'nhac',
+    playlist: 'nhac',
+    pl: 'nhac',
+    songinfo: 'nhac',
+    nhacinfo: 'nhac',
+    vote: 'nhac',
+    binhchon: 'nhac',
+    room: 'nhac',
+    phongnhac: 'nhac',
+
+    rpg: 'rpg',
+    daily: 'rpg',
+    diemdanh: 'rpg',
+    hunt: 'rpg',
+    san: 'rpg',
+    mine: 'rpg',
+    dao: 'rpg',
+    fish: 'rpg',
+    cau: 'rpg',
+    heal: 'rpg',
+    hoimau: 'rpg',
+    danhhieu: 'rpg',
+    nhiemvu: 'rpg',
+    thanhtuu: 'rpg',
+    tui: 'rpg',
+    nhacdao: 'rpg',
+    nhacnho: 'rpg',
+    bang: 'rpg',
+    dautruong: 'rpg',
+    chuyenvang: 'rpg',
+    boss: 'rpg',
+    top: 'rpg',
+
+    taixiu: 'minigame',
+    tx: 'minigame',
+    baucua: 'minigame',
+    bc: 'minigame',
+    pvp: 'minigame',
+    ott: 'minigame',
+    minigame: 'minigame',
+    game: 'minigame',
+    mg: 'minigame',
+    muavang: 'minigame',
+    rain: 'minigame'
+};
+
+function checkChannelPermission(guildId, channel, group) {
+    if (!guildId || !channel || !group || group === 'admin') {
+        return { allowed: true };
+    }
+
+    const gRules = channelRules[guildId];
+    if (!gRules || !gRules.channels || Object.keys(gRules.channels).length === 0) {
+        return { allowed: true };
+    }
+
+    const targetId = channel.isThread?.() && channel.parentId ? channel.parentId : channel.id;
+    const assigned = gRules.channels[targetId];
+
+    if (!assigned) {
+        const allowedList = Object.entries(gRules.channels)
+            .map(([chId, grp]) => `• <#${chId}> → **${GROUP_LABELS[grp] || grp}**`)
+            .join('\n');
+        return {
+            allowed: false,
+            reason: `⛔ Kênh này đã bị khóa lệnh bot! Vui lòng dùng đúng kênh đã phân chia:\n${allowedList}`
+        };
+    }
+
+    if (assigned === 'tatca') return { allowed: true };
+    if (assigned === 'rpg_game' && (group === 'rpg' || group === 'minigame')) return { allowed: true };
+    if (assigned === group) return { allowed: true };
+
+    const matchingChannels = Object.entries(gRules.channels)
+        .filter(([, grp]) =>
+            grp === 'tatca' ||
+            grp === group ||
+            (grp === 'rpg_game' && (group === 'rpg' || group === 'minigame'))
+        )
+        .map(([chId]) => `<#${chId}>`);
+
+    const redirectNote = matchingChannels.length
+        ? `\n👉 Hãy chuyển sang: ${matchingChannels.join(', ')}`
+        : '';
+
+    return {
+        allowed: false,
+        reason: `⛔ Kênh <#${targetId}> chỉ cho phép nhóm **${GROUP_LABELS[assigned] || assigned}**!${redirectNote}`
+    };
+}
+
 const client = new Client({
     intents: [
         GatewayIntentBits.Guilds,
@@ -58,6 +251,37 @@ const client = new Client({
 });
 
 const commands = [
+    new SlashCommandBuilder()
+        .setName('kenhlenh')
+        .setDescription('[Quản trị] Khóa & phân chia nhóm lệnh bot theo từng kênh chat')
+        .addStringOption(o =>
+            o.setName('hanh_dong')
+                .setDescription('Thao tác cấu hình')
+                .setRequired(true)
+                .addChoices(
+                    { name: '📌 Gán nhóm lệnh cho kênh', value: 'gan' },
+                    { name: '🗑️ Gỡ bỏ kênh khỏi danh sách', value: 'xoa' },
+                    { name: '📋 Xem danh sách kênh đang cấu hình', value: 'xem' },
+                    { name: '🔄 Mở khóa toàn bộ (dùng mọi kênh)', value: 'reset' }
+                )
+        )
+        .addStringOption(o =>
+            o.setName('nhom_lenh')
+                .setDescription('Nhóm lệnh được phép hoạt động tại kênh này')
+                .setRequired(false)
+                .addChoices(
+                    { name: '⚔️🕹️ RPG + Mini-Game (Hợp cho #rpg)', value: 'rpg_game' },
+                    { name: '🎵 Chỉ Âm Nhạc & Phòng Thoại (Hợp cho #âm-nhạc)', value: 'nhac' },
+                    { name: '⚔️ Chỉ RPG & Tu Luyện', value: 'rpg' },
+                    { name: '🕹️ Chỉ Mini-Game & Mưa Vàng', value: 'minigame' },
+                    { name: '🌐 Tất cả lệnh bot', value: 'tatca' }
+                )
+        )
+        .addChannelOption(o =>
+            o.setName('kenh')
+                .setDescription('Chọn kênh áp dụng (bỏ trống = kênh hiện tại)')
+                .setRequired(false)
+        ),
     new SlashCommandBuilder()
         .setName('play')
         .setDescription('Phát nhạc đa nguồn (tên bài, link SoundCloud/YouTube hoặc playlist)')
@@ -230,7 +454,7 @@ async function registerSlashCommands(applicationId) {
             for (const guild of client.guilds.cache.values()) {
                 await rest.put(Routes.applicationGuildCommands(applicationId, guild.id), { body: [] }).catch(() => {});
             }
-            console.log('🚀 Đã đồng bộ Slash Commands v8.2 toàn cầu thành công!');
+            console.log('🚀 Đã đồng bộ Slash Commands v8.4 (tích hợp /kenhlenh) thành công!');
             return;
         } catch (err) {
             console.error(`⚠️ Lần ${attempt} đồng bộ Slash Commands thất bại:`, err.message);
@@ -307,10 +531,95 @@ client.on('voiceStateUpdate', async (oldState, newState) => {
     await handleTempVoiceStateUpdate(oldState, newState).catch(() => {});
 });
 
+async function handleChannelRuleCommand(interaction) {
+    if (!interaction.guildId) {
+        return interaction.reply({ content: '❌ Lệnh này chỉ dùng trong máy chủ!', flags: 64 });
+    }
+
+    const isOwner = interaction.guild.ownerId === interaction.user.id;
+    const isAdmin = interaction.member?.permissions?.has(PermissionsBitField.Flags.ManageGuild) ||
+                    interaction.member?.permissions?.has(PermissionsBitField.Flags.Administrator);
+
+    if (!isOwner && !isAdmin) {
+        return interaction.reply({ content: '⛔ Chỉ **Chủ Máy Chủ** hoặc **Quản Trị Viên** mới có thể cấu hình kênh lệnh!', flags: 64 });
+    }
+
+    const action = interaction.options.getString('hanh_dong');
+    const group = interaction.options.getString('nhom_lenh') || 'rpg_game';
+    const pickedChannel = interaction.options.getChannel('kenh') || interaction.channel;
+    const guildId = interaction.guildId;
+
+    if (!channelRules[guildId]) {
+        channelRules[guildId] = { channels: {} };
+    }
+
+    if (action === 'gan') {
+        channelRules[guildId].channels[pickedChannel.id] = group;
+        saveChannelRules();
+
+        const summary = Object.entries(channelRules[guildId].channels)
+            .map(([chId, grp]) => `• <#${chId}> → **${GROUP_LABELS[grp] || grp}**`)
+            .join('\n');
+
+        return interaction.reply({
+            content:
+                `✅ Đã gán kênh <#${pickedChannel.id}> chỉ chạy nhóm **${GROUP_LABELS[group]}**!\n` +
+                `🔒 *Tất cả các kênh khác không nằm trong danh sách dưới đây sẽ tự động chặn lệnh bot:*\n\n` +
+                summary,
+            flags: 64
+        });
+    }
+
+    if (action === 'xoa') {
+        delete channelRules[guildId].channels[pickedChannel.id];
+        saveChannelRules();
+        return interaction.reply({
+            content: `🗑️ Đã gỡ kênh <#${pickedChannel.id}> khỏi danh sách kênh hoạt động của bot.`,
+            flags: 64
+        });
+    }
+
+    if (action === 'reset') {
+        delete channelRules[guildId];
+        saveChannelRules();
+        return interaction.reply({
+            content: '🔄 Đã mở khóa toàn bộ! Hiện tại mọi kênh trong máy chủ đều có thể dùng tất cả lệnh bot.',
+            flags: 64
+        });
+    }
+
+    const entries = Object.entries(channelRules[guildId]?.channels || {});
+    if (!entries.length) {
+        return interaction.reply({
+            content: '📋 Máy chủ này chưa khóa kênh nào — tất cả lệnh đang hoạt động tự do ở mọi kênh.',
+            flags: 64
+        });
+    }
+
+    const list = entries.map(([chId, grp]) => `• <#${chId}> → **${GROUP_LABELS[grp] || grp}**`).join('\n');
+    return interaction.reply({
+        content: `📋 **DANH SÁCH KÊNH ĐANG PHÂN LUỒNG LỆNH:**\n${list}\n\n*Mọi kênh khác ngoài danh sách trên đều đang bị chặn lệnh bot.*`,
+        flags: 64
+    });
+}
+
 client.on('interactionCreate', async interaction => {
     try {
         if (interaction.isChatInputCommand()) {
             const cmd = interaction.commandName;
+
+            if (cmd === 'kenhlenh') {
+                return await handleChannelRuleCommand(interaction);
+            }
+
+            if (interaction.guildId) {
+                const cmdGroup = SLASH_GROUPS[cmd] || 'rpg';
+                const check = checkChannelPermission(interaction.guildId, interaction.channel, cmdGroup);
+                if (!check.allowed) {
+                    return await interaction.reply({ content: check.reason, flags: 64 });
+                }
+            }
+
             if (
                 cmd === 'minigame' ||
                 cmd === '247' ||
@@ -393,7 +702,21 @@ client.on('interactionCreate', async interaction => {
 
 client.on('messageCreate', async message => {
     try {
-        if (message.guild && isGuildApproved(message.guild.id)) {
+        if (!message.author?.bot && message.guild && isGuildApproved(message.guild.id)) {
+            const raw = String(message.content || '').trim();
+            if (raw.startsWith('!')) {
+                const keyword = raw.slice(1).split(/\s+/)[0]?.toLowerCase() || '';
+                const prefixGroup = PREFIX_GROUPS[keyword];
+                if (prefixGroup) {
+                    const check = checkChannelPermission(message.guild.id, message.channel, prefixGroup);
+                    if (!check.allowed) {
+                        const warn = await message.reply(check.reason).catch(() => null);
+                        if (warn) setTimeout(() => warn.delete().catch(() => {}), 7000);
+                        return;
+                    }
+                }
+            }
+
             if (await handleSocialMusicMessage(message)) return;
             if (await handleMinigameMessage(message)) return;
         }
