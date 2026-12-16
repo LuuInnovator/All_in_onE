@@ -337,7 +337,7 @@ function renderTempRoomPanel(channelId, ownerId, isLocked = false, userLimit = 0
 async function createTempVoiceRoom(guild, member, customName = '') {
     const botMember = guild.members.me;
     if (!botMember?.permissions?.has(PermissionsBitField.Flags.ManageChannels)) {
-        return { error: '❌ Bot thiếu quyền **Quản lý kênh (Manage Channels)** để tạo phòng thoại tạm thời!' };
+        return { error: '❌ Bot chưa được bật quyền **Quản lý Kênh (`Manage Channels`)** trong Cài đặt Máy chủ → Vai trò!' };
     }
 
     const existingId = [...tempVoiceRooms.entries()].find(([, info]) => info.ownerId === member.id && info.guildId === guild.id)?.[0];
@@ -348,6 +348,13 @@ async function createTempVoiceRoom(guild, member, customName = '') {
     const roomName = (customName || `🎧 Phòng của ${member.user.username}`).slice(0, 80);
     const parentId = member.voice?.channel?.parentId || null;
 
+    if (parentId) {
+        const parentCat = guild.channels.cache.get(parentId);
+        if (parentCat && !parentCat.permissionsFor(botMember)?.has(PermissionsBitField.Flags.ManageChannels)) {
+            return { error: `❌ Bot bị chặn quyền **Quản lý Kênh** trong danh mục **${parentCat.name}**!` };
+        }
+    }
+
     let voiceChannel;
     try {
         voiceChannel = await guild.channels.create({
@@ -356,13 +363,27 @@ async function createTempVoiceRoom(guild, member, customName = '') {
             parent: parentId || undefined,
             permissionOverwrites: [
                 {
+                    id: botMember.id,
+                    allow: [
+                        PermissionsBitField.Flags.ViewChannel,
+                        PermissionsBitField.Flags.Connect,
+                        PermissionsBitField.Flags.ManageChannels
+                    ]
+                },
+                {
                     id: member.id,
-                    allow: [PermissionsBitField.Flags.Connect, PermissionsBitField.Flags.ManageChannels, PermissionsBitField.Flags.MoveMembers]
+                    allow: [
+                        PermissionsBitField.Flags.ViewChannel,
+                        PermissionsBitField.Flags.Connect,
+                        PermissionsBitField.Flags.ManageChannels
+                    ]
                 }
             ]
         });
-    } catch (_) {
-        return { error: '❌ Bot không đủ quyền tạo phòng thoại trong danh mục này! Hãy kiểm tra quyền **Quản lý kênh (Manage Channels)**.' };
+    } catch (err) {
+        return {
+            error: `❌ Không thể tạo phòng thoại (${err?.message || 'Missing Permissions'}). Hãy bật quyền **Quản lý Kênh** cho vai trò của bot trong Cài đặt Máy chủ!`
+        };
     }
 
     tempVoiceRooms.set(voiceChannel.id, {
@@ -372,7 +393,7 @@ async function createTempVoiceRoom(guild, member, customName = '') {
         userLimit: 0
     });
 
-    if (member.voice?.channel) {
+    if (member.voice?.channel && botMember.permissions.has(PermissionsBitField.Flags.MoveMembers)) {
         await member.voice.setChannel(voiceChannel).catch(() => {});
     }
 
