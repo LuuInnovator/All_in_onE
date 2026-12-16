@@ -19,7 +19,17 @@ const {
 } = require('./database');
 
 const queues = new Map();
-const YTDLP_CLIENT_ARGS = ['--extractor-args', 'youtube:player_client=android_vr,tv_embedded,web_creator'];
+
+// Dùng client tv,ios,mweb để tránh lỗi 403 Forbidden từ android_vr trên Termux
+const YTDLP_BASE_ARGS = [
+    '--extractor-args', 'youtube:player_client=tv,ios,mweb;player_skip=webpage,configs',
+    '--format', 'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best',
+    '--force-ipv4',
+    '--geo-bypass',
+    '--no-check-certificates',
+    '--no-warnings',
+    '--quiet'
+];
 
 const AUDIO_FILTERS = {
     off: { label: '🎛️ EQ: Tắt', speed: 1.0, args: [] },
@@ -42,7 +52,7 @@ function toggleAutoplay(guildId) {
 
 function shuffleQueue(guildId) {
     const queue = queues.get(guildId);
-    if (!queue || queue.songs.length <= 2) {
+    if (!queue || !Array.isArray(queue.songs) || queue.songs.length <= 2) {
         return { error: '⚠️ Cần ít nhất 3 bài trong hàng đợi để xáo trộn!' };
     }
     const current = queue.songs[0];
@@ -135,14 +145,8 @@ function fetchTracks(query, customSearchPrefix = 'ytsearch1') {
 
         const args = [
             searchArg,
-            ...YTDLP_CLIENT_ARGS,
-            '-f', 'bestaudio[ext=webm]/bestaudio/best',
-            '--dump-single-json',
-            '--force-ipv4',
-            '--geo-bypass',
-            '--no-check-certificates',
-            '--no-warnings',
-            '--quiet'
+            ...YTDLP_BASE_ARGS,
+            '--dump-single-json'
         ];
 
         if (isPlaylistUrl || customSearchPrefix !== 'ytsearch1') {
@@ -162,7 +166,7 @@ function fetchTracks(query, customSearchPrefix = 'ytsearch1') {
                 try { ytdlp.kill('SIGKILL'); } catch (_) {}
                 reject(new Error('Quá thời gian tìm kiếm YouTube (Timeout)'));
             }
-        }, 18000);
+        }, 20000);
 
         ytdlp.stdout.on('data', chunk => (stdout += chunk));
         ytdlp.stderr.on('data', chunk => (stderr += chunk));
@@ -190,29 +194,19 @@ function fetchTracks(query, customSearchPrefix = 'ytsearch1') {
                             url: v.webpage_url || (v.id ? `https://www.youtube.com/watch?v=${v.id}` : v.url),
                             durationSeconds: Number(v.duration) || 0,
                             duration: formatDuration(v.duration),
-                            thumbnail: v.thumbnail || (Array.isArray(v.thumbnails) && v.thumbnails[0]?.url ? v.thumbnails[0].url : ''),
-                            streamUrl: null,
-                            streamUrlFetchedAt: 0,
-                            disableDirectUrl: false
+                            thumbnail: v.thumbnail || (Array.isArray(v.thumbnails) && v.thumbnails[0]?.url ? v.thumbnails[0].url : '')
                         }))
                         .filter(t => Boolean(t.url));
                     if (!tracks.length) return reject(new Error('Danh sách trống'));
                     return resolve(tracks);
                 }
 
-                const directUrl = parsed.url && /^https?:\/\//i.test(parsed.url) && parsed.url !== parsed.webpage_url
-                    ? parsed.url
-                    : null;
-
                 resolve([{
                     title: parsed.title || 'Không rõ tên bài hát',
                     url: parsed.webpage_url || parsed.url,
                     durationSeconds: Number(parsed.duration) || 0,
                     duration: formatDuration(parsed.duration),
-                    thumbnail: parsed.thumbnail || '',
-                    streamUrl: directUrl,
-                    streamUrlFetchedAt: directUrl ? Date.now() : 0,
-                    disableDirectUrl: false
+                    thumbnail: parsed.thumbnail || ''
                 }]);
             } catch (e) {
                 reject(e);
@@ -221,66 +215,10 @@ function fetchTracks(query, customSearchPrefix = 'ytsearch1') {
     });
 }
 
-function resolveStreamUrl(song) {
-    return new Promise((resolve, reject) => {
-        if (song.disableDirectUrl) return reject(new Error('Direct URL disabled'));
-        if (song.streamUrl && Date.now() - (song.streamUrlFetchedAt || 0) < 90 * 60 * 1000) {
-            return resolve(song.streamUrl);
-        }
-
-        const ytdlp = spawn('yt-dlp', [
-            song.url,
-            ...YTDLP_CLIENT_ARGS,
-            '-f', 'bestaudio[ext=webm]/bestaudio/best',
-            '--get-url',
-            '--force-ipv4',
-            '--geo-bypass',
-            '--no-check-certificates',
-            '--no-playlist',
-            '--quiet',
-            '--no-warnings'
-        ]);
-
-        let stdout = '';
-        let stderr = '';
-        let settled = false;
-
-        const timer = setTimeout(() => {
-            if (!settled) {
-                settled = true;
-                try { ytdlp.kill('SIGKILL'); } catch (_) {}
-                reject(new Error('Timeout resolveStreamUrl'));
-            }
-        }, 12000);
-
-        ytdlp.stdout.on('data', chunk => (stdout += chunk));
-        ytdlp.stderr.on('data', chunk => (stderr += chunk));
-
-        ytdlp.on('error', err => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            reject(err);
-        });
-
-        ytdlp.on('close', code => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(timer);
-            const directUrl = stdout.trim().split(/\r?\n/)[0];
-            if (code !== 0 || !directUrl) {
-                return reject(new Error(stderr || 'Không lấy được streamUrl'));
-            }
-            song.streamUrl = directUrl;
-            song.streamUrlFetchedAt = Date.now();
-            resolve(directUrl);
-        });
-    });
-}
-
 function createMusicControlButtons(queue) {
     const loopLabel = queue.loop === 'off' ? '🔁 Lặp: Tắt' : queue.loop === 'song' ? '🔂 Lặp: 1 Bài' : '🔁 Lặp: Toàn bộ';
     const filterInfo = AUDIO_FILTERS[queue.filter] || AUDIO_FILTERS.off;
+    const songCount = Array.isArray(queue.songs) ? queue.songs.length : 0;
 
     const row1 = new ActionRowBuilder().addComponents(
         new ButtonBuilder()
@@ -324,7 +262,7 @@ function createMusicControlButtons(queue) {
             .setStyle(ButtonStyle.Success),
         new ButtonBuilder()
             .setCustomId('music_refresh')
-            .setLabel(`🔄 (${queue.songs.length})`)
+            .setLabel(`🔄 (${songCount})`)
             .setStyle(ButtonStyle.Secondary)
     );
 
@@ -343,8 +281,8 @@ function createNowPlayingEmbed(song, queue) {
 
     const embed = new EmbedBuilder()
         .setColor('#FF007F')
-        .setAuthor({ name: `🎶 TRÌNH PHÁT NHẠC PRO v6.0 • ${statusText}` })
-        .setTitle(song.title.slice(0, 250))
+        .setAuthor({ name: `🎶 TRÌNH PHÁT NHẠC PRO v6.1 • ${statusText}` })
+        .setTitle((song.title || 'Bài hát').slice(0, 250))
         .setURL(song.url)
         .setDescription(`${timeline}`)
         .addFields(
@@ -361,7 +299,7 @@ function createNowPlayingEmbed(song, queue) {
 
 async function seekSong(guildId, targetSeconds) {
     const queue = queues.get(guildId);
-    if (!queue || !queue.songs.length) {
+    if (!queue || !Array.isArray(queue.songs) || !queue.songs.length) {
         return { error: '❌ Hiện không có bài hát nào đang phát!' };
     }
     const song = queue.songs[0];
@@ -384,9 +322,6 @@ async function enqueuePrebuiltSongs(guild, textChannel, voiceChannel, songList, 
     const formatted = songList.map(s => ({
         ...s,
         requesterId: member.id,
-        streamUrl: null,
-        streamUrlFetchedAt: 0,
-        disableDirectUrl: false,
         retryCount: 0
     }));
     let queue = queues.get(guild.id);
@@ -501,19 +436,17 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
         const finishedSong = currentQueue.songs[0];
         const playedDuration = getElapsedSeconds(currentQueue);
 
-        // Phục hồi nếu bài hát ngắt sớm giữa chừng (do YouTube 403/410 hoặc đứt CDN)
+        // Thử chuyển sang client dự phòng nếu YouTube ngắt kết nối sớm
         if (
             finishedSong &&
             !currentQueue.skipping &&
-            (finishedSong.retryCount || 0) < 2 &&
+            (finishedSong.retryCount || 0) < 1 &&
             finishedSong.durationSeconds > 15 &&
-            playedDuration < finishedSong.durationSeconds - 6
+            playedDuration < 4
         ) {
-            finishedSong.retryCount = (finishedSong.retryCount || 0) + 1;
-            finishedSong.disableDirectUrl = true;
-            finishedSong.streamUrl = null;
-            const resumeFrom = playedDuration >= 4 ? playedDuration : 0;
-            return processQueue(guild.id, resumeFrom);
+            finishedSong.retryCount = 1;
+            finishedSong.useFallbackClient = true;
+            return processQueue(guild.id, 0);
         }
 
         if (finishedSong?.url) {
@@ -616,7 +549,7 @@ async function playSong(guild, textChannel, voiceChannel, query, member) {
 
 async function processQueue(guildId, reloadSeekSeconds = null) {
     const queue = queues.get(guildId);
-    if (!queue || queue.songs.length === 0 || queue.isProcessing) return;
+    if (!queue || !Array.isArray(queue.songs) || queue.songs.length === 0 || queue.isProcessing) return;
 
     const song = queue.songs[0];
     const isReload = reloadSeekSeconds !== null;
@@ -633,70 +566,54 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
         killProcesses(queue);
 
         const selectedFilter = AUDIO_FILTERS[queue.filter] || AUDIO_FILTERS.off;
-        let streamUrl = null;
-        try {
-            streamUrl = await resolveStreamUrl(song);
-        } catch (_) {
-            streamUrl = null;
-        }
+        const clientSelector = song.useFallbackClient
+            ? 'youtube:player_client=mweb,web_creator'
+            : 'youtube:player_client=tv,ios,mweb;player_skip=webpage,configs';
 
-        let ffmpegProcess;
-        const usedDirectUrl = Boolean(streamUrl);
-        if (usedDirectUrl) {
-            const ffmpegArgs = [
-                '-reconnect', '1',
-                '-reconnect_streamed', '1',
-                '-reconnect_delay_max', '5',
-                ...(canSeek ? ['-ss', String(seekSec)] : []),
-                '-i', streamUrl,
-                '-vn',
-                '-ac', '2',
-                ...selectedFilter.args,
-                '-f', 's16le',
-                '-ar', '48000',
-                '-ac', '2',
-                '-loglevel', 'error',
-                'pipe:1'
-            ];
-            ffmpegProcess = spawn('ffmpeg', ffmpegArgs, { stdio: ['ignore', 'pipe', 'pipe'] });
-        } else {
-            const ytProcess = spawn('yt-dlp', [
-                song.url,
-                ...YTDLP_CLIENT_ARGS,
-                '-f', 'bestaudio[ext=webm]/bestaudio/best',
-                '-o', '-',
-                '--force-ipv4',
-                '--geo-bypass',
-                '--no-check-certificates',
-                '--no-playlist',
-                '--quiet',
-                '--no-warnings'
-            ], { stdio: ['ignore', 'pipe', 'pipe'] });
+        // Stream trực tiếp qua pipe của yt-dlp để giữ nguyên session/header chống 403
+        const ytProcess = spawn('yt-dlp', [
+            song.url,
+            '--extractor-args', clientSelector,
+            '--format', 'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best',
+            '-o', '-',
+            '--no-part',
+            '--force-ipv4',
+            '--geo-bypass',
+            '--no-check-certificates',
+            '--no-playlist',
+            '--quiet',
+            '--no-warnings'
+        ], { stdio: ['ignore', 'pipe', 'pipe'] });
 
-            const ffmpegArgs = [
-                ...(canSeek ? ['-ss', String(seekSec)] : []),
-                '-i', 'pipe:0',
-                '-vn',
-                '-ac', '2',
-                ...selectedFilter.args,
-                '-f', 's16le',
-                '-ar', '48000',
-                '-ac', '2',
-                '-loglevel', 'error',
-                'pipe:1'
-            ];
-            ffmpegProcess = spawn('ffmpeg', ffmpegArgs, { stdio: ['pipe', 'pipe', 'pipe'] });
+        const ffmpegArgs = [
+            ...(canSeek ? ['-ss', String(seekSec)] : []),
+            '-i', 'pipe:0',
+            '-vn',
+            '-ac', '2',
+            ...selectedFilter.args,
+            '-f', 's16le',
+            '-ar', '48000',
+            '-ac', '2',
+            '-loglevel', 'error',
+            'pipe:1'
+        ];
 
-            ytProcess.on('error', err => console.error('Lỗi yt-dlp:', err.message));
-            ytProcess.stdout.pipe(ffmpegProcess.stdin);
-            ytProcess.stdout.on('error', () => {});
-            ffmpegProcess.stdin.on('error', () => {});
-            queue.ytProcess = ytProcess;
-        }
+        const ffmpegProcess = spawn('ffmpeg', ffmpegArgs, { stdio: ['pipe', 'pipe', 'pipe'] });
+
+        let ytStderr = '';
+        ytProcess.stderr.on('data', chunk => {
+            if (ytStderr.length < 300) ytStderr += chunk.toString();
+        });
+        ytProcess.on('error', err => console.error('Lỗi yt-dlp:', err.message));
+        ytProcess.on('close', code => {
+            if (code !== 0 && code !== null && ytStderr.trim()) {
+                console.error(`yt-dlp thoát mã ${code}:`, ytStderr.trim());
+            }
+        });
 
         let ffStderr = '';
         ffmpegProcess.stderr.on('data', chunk => {
-            if (ffStderr.length < 400) ffStderr += chunk.toString();
+            if (ffStderr.length < 300) ffStderr += chunk.toString();
         });
         ffmpegProcess.on('error', err => console.error('Lỗi ffmpeg:', err.message));
         ffmpegProcess.on('close', code => {
@@ -704,11 +621,14 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
             if (!q || q.activeGeneration !== thisGeneration) return;
             if (code !== 0 && code !== null && ffStderr.trim()) {
                 console.error(`ffmpeg thoát mã ${code}:`, ffStderr.trim());
-                song.streamUrl = null;
-                if (usedDirectUrl) song.disableDirectUrl = true;
             }
         });
 
+        ytProcess.stdout.pipe(ffmpegProcess.stdin);
+        ytProcess.stdout.on('error', () => {});
+        ffmpegProcess.stdin.on('error', () => {});
+
+        queue.ytProcess = ytProcess;
         queue.ffmpegProcess = ffmpegProcess;
 
         const resource = createAudioResource(ffmpegProcess.stdout, {
@@ -748,7 +668,6 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
         }
     } catch (err) {
         console.error('Lỗi stream bài hát:', err);
-        song.streamUrl = null;
         queue.isProcessing = false;
         queue.isReloading = false;
         queue.activeGeneration = thisGeneration;
