@@ -12,7 +12,19 @@ const {
 } = require('discord.js');
 const { handleInteraction } = require('./handlers/interactionHandler');
 const { handleMessage } = require('./handlers/messageHandler');
-const { cleanupQueue, cleanupAllQueues } = require('./musicManager');
+const {
+    cleanupQueue,
+    cleanupAllQueues,
+    toggle247,
+    setSleepTimer,
+    handleMusicExtraInteraction
+} = require('./musicManager');
+const {
+    minigameCommandData,
+    handleMinigameCommand,
+    handleMinigameMessage,
+    handleMinigameInteraction
+} = require('./minigameManager');
 const { getApprovedGuilds, getAllGuilds, saveDB, flushDB } = require('./database');
 
 const TOKEN = (process.env.DISCORD_TOKEN || '').trim();
@@ -37,11 +49,24 @@ const client = new Client({
 const commands = [
     new SlashCommandBuilder()
         .setName('play')
-        .setDescription('Phát nhạc YouTube (tên bài, link video hoặc link playlist)')
-        .addStringOption(o => o.setName('bai_hat').setDescription('Tên bài hát hoặc URL').setRequired(true)),
+        .setDescription('Phát nhạc đa nguồn (tên bài, link SoundCloud/YouTube hoặc playlist)')
+        .addStringOption(o => o.setName('bai_hat').setDescription('Tên bài hát hoặc URL (hỗ trợ tiền tố sc: / yt: / bc:)').setRequired(true)),
     new SlashCommandBuilder()
         .setName('autoplay')
         .setDescription('Bật/Tắt chế độ tự động phát bài liên quan khi hết hàng đợi'),
+    new SlashCommandBuilder()
+        .setName('247')
+        .setDescription('Bật/Tắt chế độ treo phòng thoại 24/7 không tự rời phòng'),
+    new SlashCommandBuilder()
+        .setName('hengio')
+        .setDescription('Hẹn giờ tự động tắt nhạc và rời phòng thoại')
+        .addIntegerOption(o =>
+            o.setName('phut')
+                .setDescription('Số phút hẹn tắt (nhập 0 để hủy hẹn giờ)')
+                .setRequired(true)
+                .setMinValue(0)
+                .setMaxValue(240)
+        ),
     new SlashCommandBuilder()
         .setName('filter')
         .setDescription('Chọn hiệu ứng âm thanh EQ cho bài hát đang phát')
@@ -50,8 +75,11 @@ const commands = [
                 .setDescription('Chế độ EQ')
                 .setRequired(true)
                 .addChoices(
-                    { name: '🎛️ Tắt hiệu ứng', value: 'off' },
+                    { name: '🎛️ Tắt hiệu ứng (Cân bằng âm)', value: 'off' },
                     { name: '🔊 Bassboost', value: 'bassboost' },
+                    { name: '💥 Super Bass', value: 'superbass' },
+                    { name: '🎤 Vocal Clear (Rõ lời)', value: 'vocal' },
+                    { name: '📻 Lo-Fi', value: 'lofi' },
                     { name: '⚡ Nightcore', value: 'nightcore' },
                     { name: '🌊 Slowed / Vaporwave', value: 'vaporwave' },
                     { name: '🌀 8D Audio', value: 'audio8d' }
@@ -96,6 +124,7 @@ const commands = [
         .setDescription('Xóa một bài hát khỏi hàng đợi theo số thứ tự')
         .addIntegerOption(o => o.setName('vi_tri').setDescription('Số thứ tự bài trong hàng đợi').setRequired(true).setMinValue(1)),
     new SlashCommandBuilder().setName('playlist').setDescription('Xem và phát Playlist cá nhân đã lưu'),
+    minigameCommandData,
     new SlashCommandBuilder().setName('rpg').setDescription('Mở bảng nhân vật RPG & Nhạc Đạo'),
     new SlashCommandBuilder().setName('danhhieu').setDescription('Mở kho Danh Hiệu Nhạc Đạo để trang bị'),
     new SlashCommandBuilder().setName('nhiemvu').setDescription('Xem và nhận thưởng Nhiệm Vụ Hằng Ngày'),
@@ -215,7 +244,7 @@ async function registerSlashCommands(applicationId) {
     for (let attempt = 1; attempt <= 2; attempt++) {
         try {
             await rest.put(Routes.applicationCommands(applicationId), { body: commands });
-            console.log('🚀 Đã đồng bộ Slash Commands v6.0 toàn cầu thành công!');
+            console.log('🚀 Đã đồng bộ Slash Commands v7.2 toàn cầu thành công!');
             return;
         } catch (err) {
             console.error(`⚠️ Lần ${attempt} đồng bộ Slash Commands thất bại:`, err.message);
@@ -224,44 +253,56 @@ async function registerSlashCommands(applicationId) {
     }
 }
 
+let isCheckingReminders = false;
+
 function startDailyReminderLoop() {
     setInterval(async () => {
-        const approved = getApprovedGuilds();
-        const guildsData = getAllGuilds();
-        const now = Date.now();
-        const dayMs = 24 * 3600 * 1000;
+        if (isCheckingReminders) return;
+        isCheckingReminders = true;
 
-        for (const guildId of approved) {
-            const gData = guildsData[guildId];
-            if (!gData || !gData.users) continue;
-            const guild = client.guilds.cache.get(guildId);
-            if (!guild) continue;
+        try {
+            const approved = getApprovedGuilds();
+            const guildsData = getAllGuilds();
+            const now = Date.now();
+            const dayMs = 24 * 3600 * 1000;
+            let hasUpdates = false;
 
-            for (const [userId, u] of Object.entries(gData.users)) {
-                if (u.dmRemind === false) continue;
-                if (now - (u.lastDaily || 0) < dayMs) continue;
-                if (now - (u.lastDailyRemind || 0) < dayMs) continue;
+            for (const guildId of approved) {
+                const gData = guildsData[guildId];
+                if (!gData || !gData.users) continue;
+                const guild = client.guilds.cache.get(guildId);
+                if (!guild) continue;
 
-                u.lastDailyRemind = now;
-                saveDB();
+                for (const [userId, u] of Object.entries(gData.users)) {
+                    if (u.dmRemind === false) continue;
+                    if (now - (u.lastDaily || 0) < dayMs) continue;
+                    if (now - (u.lastDailyRemind || 0) < dayMs) continue;
 
-                const userObj = await client.users.fetch(userId).catch(() => null);
-                if (!userObj) continue;
+                    const member = await guild.members.fetch(userId).catch(() => null);
+                    if (!member) continue;
 
-                const embed = new EmbedBuilder()
-                    .setColor('#F1C40F')
-                    .setTitle('🎁 NHẮC NHỞ ĐIỂM DANH HẰNG NGÀY!')
-                    .setDescription(`Quà điểm danh tại máy chủ **${guild.name}** đã sẵn sàng!\nBấm nút bên dưới để nhận ngay **Vàng, Đá Quý và Vé Quay**.`);
+                    u.lastDailyRemind = now;
+                    hasUpdates = true;
 
-                const row = new ActionRowBuilder().addComponents(
-                    new ButtonBuilder()
-                        .setCustomId(`dm_daily:${guildId}:${userId}`)
-                        .setLabel('🎁 Điểm Danh Ngay')
-                        .setStyle(ButtonStyle.Success)
-                );
+                    const embed = new EmbedBuilder()
+                        .setColor('#F1C40F')
+                        .setTitle('🎁 NHẮC NHỞ ĐIỂM DANH HẰNG NGÀY!')
+                        .setDescription(`Quà điểm danh tại máy chủ **${guild.name}** đã sẵn sàng!\nBấm nút bên dưới để nhận ngay **Vàng, Đá Quý và Vé Quay**.`);
 
-                await userObj.send({ embeds: [embed], components: [row] }).catch(() => {});
+                    const row = new ActionRowBuilder().addComponents(
+                        new ButtonBuilder()
+                            .setCustomId(`dm_daily:${guildId}:${userId}`)
+                            .setLabel('🎁 Điểm Danh Ngay')
+                            .setStyle(ButtonStyle.Success)
+                    );
+
+                    await member.user.send({ embeds: [embed], components: [row] }).catch(() => {});
+                }
             }
+
+            if (hasUpdates) saveDB();
+        } finally {
+            isCheckingReminders = false;
         }
     }, 30 * 60 * 1000);
 }
@@ -279,8 +320,68 @@ client.on('voiceStateUpdate', (oldState, newState) => {
     }
 });
 
-client.on('interactionCreate', interaction => handleInteraction(interaction, client));
-client.on('messageCreate', message => handleMessage(message, client));
+client.on('interactionCreate', async interaction => {
+    try {
+        if (interaction.isChatInputCommand()) {
+            if (interaction.commandName === 'minigame') {
+                return await handleMinigameCommand(interaction);
+            }
+            if (interaction.commandName === '247') {
+                if (!interaction.guildId) {
+                    return await interaction.reply({ content: '❌ Lệnh này chỉ dùng trong máy chủ!', ephemeral: true });
+                }
+                const res = toggle247(interaction.guildId);
+                if (res.error) {
+                    return await interaction.reply({ content: res.error, ephemeral: true });
+                }
+                return await interaction.reply(
+                    res.stay247
+                        ? '♾️ Đã **BẬT** chế độ treo phòng thoại **24/7**!'
+                        : '⏹️ Đã **TẮT** chế độ treo phòng thoại **24/7**.'
+                );
+            }
+            if (interaction.commandName === 'hengio') {
+                if (!interaction.guildId) {
+                    return await interaction.reply({ content: '❌ Lệnh này chỉ dùng trong máy chủ!', ephemeral: true });
+                }
+                const phut = interaction.options.getInteger('phut') ?? 30;
+                const res = setSleepTimer(interaction.guildId, phut);
+                if (res.error) {
+                    return await interaction.reply({ content: res.error, ephemeral: true });
+                }
+                return await interaction.reply(
+                    res.cleared
+                        ? '⏰ Đã **hủy** hẹn giờ tắt nhạc.'
+                        : `💤 Đã đặt hẹn giờ tự động tắt nhạc sau **${res.minutes} phút**!`
+                );
+            }
+        }
+
+        if (interaction.isButton() || interaction.isStringSelectMenu()) {
+            if (await handleMusicExtraInteraction(interaction)) return;
+            if (await handleMinigameInteraction(interaction)) return;
+        }
+
+        await handleInteraction(interaction, client);
+    } catch (err) {
+        console.error('⚠️ Lỗi xử lý interaction:', err?.message || err);
+        if (!interaction.replied && !interaction.deferred) {
+            await interaction.reply({
+                content: '❌ Có lỗi xảy ra khi xử lý thao tác này, vui lòng thử lại!',
+                ephemeral: true
+            }).catch(() => {});
+        }
+    }
+});
+
+client.on('messageCreate', async message => {
+    try {
+        if (await handleMinigameMessage(message)) return;
+        await handleMessage(message, client);
+    } catch (err) {
+        console.error('⚠️ Lỗi xử lý tin nhắn:', err?.message || err);
+    }
+});
 
 process.on('unhandledRejection', err => {
     console.error('⚠️ Unhandled Rejection:', err?.message || err);
@@ -291,16 +392,13 @@ process.on('uncaughtException', err => {
     flushDB();
 });
 
-process.on('SIGINT', () => {
+async function gracefulShutdown() {
     cleanupAllQueues();
-    flushDB();
+    await Promise.resolve(flushDB());
     process.exit(0);
-});
+}
 
-process.on('SIGTERM', () => {
-    cleanupAllQueues();
-    flushDB();
-    process.exit(0);
-});
+process.on('SIGINT', gracefulShutdown);
+process.on('SIGTERM', gracefulShutdown);
 
 client.login(TOKEN);

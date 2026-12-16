@@ -1,4 +1,10 @@
-const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+const {
+    EmbedBuilder,
+    ActionRowBuilder,
+    ButtonBuilder,
+    ButtonStyle,
+    StringSelectMenuBuilder
+} = require('discord.js');
 const { AUDIO_FILTERS } = require('./constants');
 const {
     formatDuration,
@@ -53,8 +59,8 @@ function createMusicControlButtons(queue) {
             .setLabel('❤️ Lưu')
             .setStyle(ButtonStyle.Success),
         new ButtonBuilder()
-            .setCustomId('music_refresh')
-            .setLabel(`🔄 (${songCount})`)
+            .setCustomId('music_queue_view')
+            .setLabel(`📜 Hàng đợi (${songCount})`)
             .setStyle(ButtonStyle.Secondary)
     );
 
@@ -63,7 +69,9 @@ function createMusicControlButtons(queue) {
 
 function createNowPlayingEmbed(song, queue) {
     if (!song) {
-        return new EmbedBuilder().setColor('#FF007F').setDescription('🎵 Không có bài hát nào đang phát.');
+        return new EmbedBuilder()
+            .setColor('#FF007F')
+            .setDescription('📻 Phòng nhạc đang ở chế độ **24/7** và chờ bài hát mới!');
     }
 
     const elapsedSec = getElapsedSeconds(queue);
@@ -85,16 +93,24 @@ function createNowPlayingEmbed(song, queue) {
     const descLines = [timeline];
     if (nextSong) {
         const readyBadge = nextSong.streamUrl ? ' ⚡' : '';
-        descLines.push(`⏭️ **Tiếp theo:** [${nextSong.title.slice(0, 70)}](${nextSong.url}) (\`${nextSong.duration}\`)${readyBadge}`);
+        descLines.push(`⏭️ **Tiếp theo:** [${nextSong.title.slice(0, 68)}](${nextSong.url}) (\`${nextSong.duration}\`)${readyBadge}`);
     }
 
-    const queueSummary = songsList.length > 1
-        ? ` • Hàng đợi: ${songsList.length} bài (${formatDuration(totalQueueSec)})`
-        : '';
+    const badges = [];
+    if (queue.stay247) badges.push('♾️ 24/7');
+    if (queue.sleepEndsAt && queue.sleepEndsAt > Date.now()) {
+        const minsLeft = Math.max(1, Math.ceil((queue.sleepEndsAt - Date.now()) / 60000));
+        badges.push(`💤 Hẹn tắt: ${minsLeft}p`);
+    }
+    if (songsList.length > 1) {
+        badges.push(`Hàng đợi: ${songsList.length} bài (${formatDuration(totalQueueSec)})`);
+    }
+
+    const extraFooter = badges.length ? ` • ${badges.join(' • ')}` : '';
 
     const embed = new EmbedBuilder()
         .setColor('#FF007F')
-        .setAuthor({ name: `🎶 TRÌNH PHÁT NHẠC PRO v7.1 (${sourceTag} • Opus 128k) • ${statusText}` })
+        .setAuthor({ name: `🎶 TRÌNH PHÁT NHẠC PRO v7.2 (${sourceTag} • Opus 128k) • ${statusText}` })
         .setTitle((song.title || 'Bài hát').slice(0, 250))
         .setURL(song.url)
         .setDescription(descLines.join('\n'))
@@ -103,14 +119,93 @@ function createNowPlayingEmbed(song, queue) {
             { name: '👤 Yêu cầu bởi', value: `<@${song.requesterId}>`, inline: true },
             { name: '🔊 Âm lượng / EQ / Tốc độ', value: `\`${Math.round(queue.volume * 100)}%\` | \`${queue.filter.toUpperCase()}\` | \`${speedTag}\``, inline: true }
         )
-        .setFooter({ text: `🎧 Nguồn: ${sourceTag} • Autoplay: ${queue.autoplay ? 'BẬT' : 'TẮT'}${queueSummary} • Tiền tố: sc: / yt: / bc:` })
+        .setFooter({ text: `🎧 Nguồn: ${sourceTag} • Autoplay: ${queue.autoplay ? 'BẬT' : 'TẮT'}${extraFooter}` })
         .setTimestamp();
 
     if (song.thumbnail) embed.setThumbnail(song.thumbnail);
     return embed;
 }
 
+function createQueueBrowserPayload(queue, page = 0) {
+    const songs = Array.isArray(queue?.songs) ? queue.songs : [];
+    const perPage = 10;
+    const totalPages = Math.max(1, Math.ceil(songs.length / perPage));
+    const safePage = Math.max(0, Math.min(page, totalPages - 1));
+    const start = safePage * perPage;
+    const slice = songs.slice(start, start + perPage);
+    const totalSec = songs.reduce((sum, s) => sum + (Number(s.durationSeconds) || 0), 0);
+
+    const lines = slice.map((s, idx) => {
+        const realIdx = start + idx;
+        const prefix = realIdx === 0 ? '▶️ **[Đang phát]**' : `**#${realIdx + 1}.**`;
+        const ready = s.streamUrl ? ' ⚡' : '';
+        return `${prefix} [${s.title.slice(0, 58)}](${s.url}) (\`${s.duration}\`)${ready}`;
+    });
+
+    const sleepStatus = queue.sleepEndsAt && queue.sleepEndsAt > Date.now()
+        ? `Bật (${Math.max(1, Math.ceil((queue.sleepEndsAt - Date.now()) / 60000))} phút)`
+        : 'Tắt';
+
+    const embed = new EmbedBuilder()
+        .setColor('#00E5FF')
+        .setTitle(`📜 DANH SÁCH PHÁT (${songs.length} bài • Tổng: ${formatDuration(totalSec)})`)
+        .setDescription(lines.length ? lines.join('\n') : 'Hàng đợi hiện đang trống.')
+        .addFields(
+            { name: '♾️ Chế độ 24/7', value: queue.stay247 ? '`ĐANG BẬT`' : '`TẮT`', inline: true },
+            { name: '💤 Hẹn giờ tắt', value: `\`${sleepStatus}\``, inline: true },
+            { name: '🔁 Chế độ lặp', value: `\`${queue.loop.toUpperCase()}\``, inline: true }
+        )
+        .setFooter({ text: `Trang ${safePage + 1}/${totalPages} • Chọn bài bên dưới để nhảy thẳng tới bài đó` });
+
+    const components = [];
+
+    if (songs.length > 1) {
+        const jumpOptions = songs.slice(1, 25).map((s, idx) => ({
+            label: `#${idx + 2}. ${s.title.slice(0, 85)}`,
+            description: `Thời lượng: ${s.duration} • Nguồn: ${s.source || 'Nhạc'}`,
+            value: String(idx + 2)
+        }));
+
+        const selectMenu = new StringSelectMenuBuilder()
+            .setCustomId('music_jump_select')
+            .setPlaceholder('⏭️ Chọn bài muốn nhảy tới phát ngay...')
+            .addOptions(jumpOptions);
+
+        components.push(new ActionRowBuilder().addComponents(selectMenu));
+    }
+
+    const actionRow = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId('music_toggle_247')
+            .setLabel(queue.stay247 ? '♾️ 24/7: BẬT' : '♾️ 24/7: TẮT')
+            .setStyle(queue.stay247 ? ButtonStyle.Success : ButtonStyle.Secondary),
+        new ButtonBuilder()
+            .setCustomId('music_sleep_30')
+            .setLabel(queue.sleepEndsAt ? '💤 Hủy hẹn giờ' : '💤 Hẹn tắt 30p')
+            .setStyle(queue.sleepEndsAt ? ButtonStyle.Primary : ButtonStyle.Secondary),
+        new ButtonBuilder()
+            .setCustomId('music_clear_queue')
+            .setLabel('🗑️ Xóa bài chờ')
+            .setStyle(ButtonStyle.Danger)
+            .setDisabled(songs.length <= 1),
+        new ButtonBuilder()
+            .setCustomId(`music_queue_page_${Math.max(0, safePage - 1)}`)
+            .setLabel('◀️')
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled(safePage === 0),
+        new ButtonBuilder()
+            .setCustomId(`music_queue_page_${Math.min(totalPages - 1, safePage + 1)}`)
+            .setLabel('▶️')
+            .setStyle(ButtonStyle.Secondary)
+            .setDisabled(safePage >= totalPages - 1)
+    );
+
+    components.push(actionRow);
+    return { embeds: [embed], components };
+}
+
 module.exports = {
     createMusicControlButtons,
-    createNowPlayingEmbed
+    createNowPlayingEmbed,
+    createQueueBrowserPayload
 };

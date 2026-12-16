@@ -34,7 +34,8 @@ const {
 } = require('./music/streamer');
 const {
     createMusicControlButtons,
-    createNowPlayingEmbed
+    createNowPlayingEmbed,
+    createQueueBrowserPayload
 } = require('./music/ui');
 
 const queues = new Map();
@@ -69,6 +70,25 @@ function removeSongAt(guildId, indexOneBased) {
     return { ok: true, removed };
 }
 
+async function jumpToSong(guildId, indexOneBased) {
+    const queue = queues.get(guildId);
+    if (!queue || !Array.isArray(queue.songs) || queue.songs.length <= 1) {
+        return { error: '⚠️ Không có bài chờ nào để nhảy tới!' };
+    }
+    const idx = Math.floor(Number(indexOneBased)) - 1;
+    if (isNaN(idx) || idx < 1 || idx >= queue.songs.length) {
+        return { error: `⚠️ Vị trí bài hát phải từ **2** đến **${queue.songs.length}**!` };
+    }
+    if (queue.isProcessing) {
+        return { error: '⏳ Bot đang xử lý luồng âm thanh, vui lòng chờ giây lát!' };
+    }
+
+    const [targetSong] = queue.songs.splice(idx, 1);
+    queue.songs[0] = targetSong;
+    await processQueue(guildId, null);
+    return { ok: true, song: targetSong };
+}
+
 function clearUpcomingQueue(guildId) {
     const queue = queues.get(guildId);
     if (!queue || !Array.isArray(queue.songs) || queue.songs.length <= 1) {
@@ -84,6 +104,43 @@ function toggleAutoplay(guildId) {
     if (!queue) return { error: '❌ Hiện không có bài hát nào đang phát!' };
     queue.autoplay = !queue.autoplay;
     return { ok: true, autoplay: queue.autoplay };
+}
+
+function toggle247(guildId) {
+    const queue = queues.get(guildId);
+    if (!queue) return { error: '❌ Bot chưa ở trong kênh thoại nào!' };
+    queue.stay247 = !queue.stay247;
+    if (queue.stay247 && queue.emptyTimeout) {
+        clearTimeout(queue.emptyTimeout);
+        queue.emptyTimeout = null;
+    }
+    return { ok: true, stay247: queue.stay247 };
+}
+
+function setSleepTimer(guildId, minutes) {
+    const queue = queues.get(guildId);
+    if (!queue) return { error: '❌ Hiện không có bài hát nào đang phát!' };
+
+    if (queue.sleepTimer) {
+        clearTimeout(queue.sleepTimer);
+        queue.sleepTimer = null;
+        queue.sleepEndsAt = 0;
+    }
+
+    const mins = Math.floor(Number(minutes) || 0);
+    if (mins <= 0) {
+        return { ok: true, cleared: true };
+    }
+
+    queue.sleepEndsAt = Date.now() + mins * 60000;
+    queue.sleepTimer = setTimeout(() => {
+        const q = queues.get(guildId);
+        if (!q) return;
+        q.textChannel.send(`💤 Hết **${mins} phút** hẹn giờ — bot tự động tắt nhạc và rời kênh thoại. Chúc ngủ ngon!`).catch(() => {});
+        cleanupQueue(guildId);
+    }, mins * 60000);
+
+    return { ok: true, minutes: mins };
 }
 
 function shuffleQueue(guildId) {
@@ -122,6 +179,7 @@ function cleanupQueue(guildId) {
     if (queue.rewardInterval) clearInterval(queue.rewardInterval);
     if (queue.progressInterval) clearInterval(queue.progressInterval);
     if (queue.emptyTimeout) clearTimeout(queue.emptyTimeout);
+    if (queue.sleepTimer) clearTimeout(queue.sleepTimer);
     if (queue.reloadDebounceTimer) clearTimeout(queue.reloadDebounceTimer);
     if (queue.prefetchTimer) clearTimeout(queue.prefetchTimer);
 
@@ -243,8 +301,10 @@ async function enqueuePrebuiltSongs(guild, textChannel, voiceChannel, songList, 
     if (!queue) {
         await startNewQueue(guild, textChannel, voiceChannel, formatted);
     } else {
+        const wasIdle = queue.songs.length === 0;
         queue.songs.push(...formatted);
         textChannel.send(`✅ Đã nạp **${formatted.length} bài hát** từ Playlist cá nhân vào hàng đợi!`);
+        if (wasIdle) await processQueue(guild.id, null);
     }
 }
 
@@ -269,6 +329,9 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
         playedHistory: [],
         loop: 'off',
         autoplay: false,
+        stay247: false,
+        sleepTimer: null,
+        sleepEndsAt: 0,
         filter: 'off',
         speedRate: 1.0,
         volume: 1.0,
@@ -325,7 +388,7 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
 
         const members = currentChannel.members.filter(m => !m.user.bot);
         if (members.size === 0) {
-            if (!queue.emptyTimeout) {
+            if (!queue.stay247 && !queue.emptyTimeout) {
                 queue.emptyTimeout = setTimeout(() => {
                     const recheck = guild.channels.cache.get(queue.voiceChannel.id);
                     if (!recheck || recheck.members.filter(m => !m.user.bot).size === 0) {
@@ -339,6 +402,8 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
             clearTimeout(queue.emptyTimeout);
             queue.emptyTimeout = null;
         }
+
+        if (!queue.songs.length || queue.isPaused) return;
 
         members.forEach(m => {
             const { user } = addExp(guild.id, m.id, m.user.username, 15);
@@ -373,7 +438,6 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
         const currentQueue = queues.get(guild.id);
         if (!currentQueue) return;
 
-        // Bỏ qua sự kiện Idle phát sinh từ luồng cũ đã bị thay thế khi đổi EQ / Volume / Seek
         const endedGen = oldState?.resource?.generation;
         if (typeof endedGen === 'number' && endedGen !== currentQueue.activeGeneration) {
             return;
@@ -418,6 +482,10 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
 
         if (currentQueue.songs.length > 0) {
             processQueue(guild.id, null);
+        } else if (currentQueue.stay247) {
+            killProcesses(currentQueue);
+            currentQueue.currentResource = null;
+            textChannel.send('📻 Đã phát hết danh sách nhạc. Chế độ **24/7** đang bật — bot vẫn giữ phòng chờ bài mới!').catch(() => {});
         } else {
             textChannel.send('🎵 Đã phát hết danh sách nhạc. Bot rời kênh thoại đây!');
             cleanupQueue(guild.id);
@@ -431,7 +499,7 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
         currentQueue.skipping = false;
         currentQueue.songs.shift();
         if (currentQueue.songs.length > 0) processQueue(guild.id, null);
-        else cleanupQueue(guild.id);
+        else if (!currentQueue.stay247) cleanupQueue(guild.id);
     });
 
     connection.on(VoiceConnectionStatus.Disconnected, async () => {
@@ -471,7 +539,12 @@ async function playSong(guild, textChannel, voiceChannel, query, member) {
         }
         await startNewQueue(guild, textChannel, voiceChannel, tracks);
     } else {
+        const wasIdle = queue.songs.length === 0;
         queue.songs.push(...tracks);
+        if (wasIdle) {
+            await processQueue(guild.id, null);
+            return;
+        }
         if (tracks.length === 1) {
             const songInfo = tracks[0];
             const addedEmbed = new EmbedBuilder()
@@ -641,8 +714,89 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
         queue.textChannel.send(`❌ Không thể phát bài **${song.title}**, đang chuyển bài tiếp theo...`).catch(() => {});
         queue.songs.shift();
         if (queue.songs.length > 0) processQueue(guildId, null);
-        else cleanupQueue(guildId);
+        else if (!queue.stay247) cleanupQueue(guildId);
     }
+}
+
+async function handleMusicExtraInteraction(interaction) {
+    const id = interaction.customId || '';
+    if (
+        id !== 'music_queue_view' &&
+        id !== 'music_jump_select' &&
+        id !== 'music_toggle_247' &&
+        id !== 'music_sleep_30' &&
+        id !== 'music_clear_queue' &&
+        !id.startsWith('music_queue_page_')
+    ) {
+        return false;
+    }
+
+    const queue = queues.get(interaction.guildId);
+    if (!queue) {
+        await interaction.reply({ content: '❌ Hiện không có hàng đợi nhạc nào đang hoạt động!', ephemeral: true }).catch(() => {});
+        return true;
+    }
+
+    if (id === 'music_queue_view') {
+        const payload = createQueueBrowserPayload(queue, 0);
+        await interaction.reply({ ...payload, ephemeral: true }).catch(() => {});
+        return true;
+    }
+
+    if (id.startsWith('music_queue_page_')) {
+        const page = Number(id.replace('music_queue_page_', '')) || 0;
+        const payload = createQueueBrowserPayload(queue, page);
+        await interaction.update(payload).catch(() => {});
+        return true;
+    }
+
+    if (id === 'music_jump_select') {
+        const targetIndex = Number(interaction.values?.[0]);
+        const res = await jumpToSong(interaction.guildId, targetIndex);
+        if (res.error) {
+            await interaction.reply({ content: res.error, ephemeral: true }).catch(() => {});
+        } else {
+            await interaction.update({
+                content: `⏭️ Đã nhảy tới phát ngay bài **[${res.song.title}](${res.song.url})**!`,
+                embeds: [],
+                components: []
+            }).catch(() => {});
+        }
+        return true;
+    }
+
+    if (id === 'music_toggle_247') {
+        const res = toggle247(interaction.guildId);
+        const payload = createQueueBrowserPayload(queue, 0);
+        await interaction.update({
+            content: res.stay247 ? '♾️ Đã **BẬT** chế độ treo phòng thoại 24/7!' : '⏹️ Đã **TẮT** chế độ 24/7.',
+            ...payload
+        }).catch(() => {});
+        return true;
+    }
+
+    if (id === 'music_sleep_30') {
+        const isActive = Boolean(queue.sleepEndsAt && queue.sleepEndsAt > Date.now());
+        const res = setSleepTimer(interaction.guildId, isActive ? 0 : 30);
+        const payload = createQueueBrowserPayload(queue, 0);
+        await interaction.update({
+            content: res.cleared ? '⏰ Đã hủy hẹn giờ tắt nhạc.' : '💤 Đã đặt hẹn giờ tắt nhạc sau **30 phút**!',
+            ...payload
+        }).catch(() => {});
+        return true;
+    }
+
+    if (id === 'music_clear_queue') {
+        const res = clearUpcomingQueue(interaction.guildId);
+        const payload = createQueueBrowserPayload(queue, 0);
+        await interaction.update({
+            content: res.error || `🗑️ Đã xóa **${res.count} bài hát** đang chờ phía sau!`,
+            ...payload
+        }).catch(() => {});
+        return true;
+    }
+
+    return false;
 }
 
 module.exports = {
@@ -651,11 +805,14 @@ module.exports = {
     getQueue,
     getQueueStats,
     removeSongAt,
+    jumpToSong,
     clearUpcomingQueue,
     getElapsedSeconds,
     skipSong,
     seekSong,
     toggleAutoplay,
+    toggle247,
+    setSleepTimer,
     shuffleQueue,
     killProcesses,
     cleanupQueue,
@@ -663,5 +820,7 @@ module.exports = {
     processQueue,
     createMusicControlButtons,
     createNowPlayingEmbed,
+    createQueueBrowserPayload,
+    handleMusicExtraInteraction,
     AUDIO_FILTERS
 };
