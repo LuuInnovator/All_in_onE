@@ -5,6 +5,7 @@ const {
     getTopUsers,
     saveDB,
     MUSIC_TIERS,
+    ACHIEVEMENTS,
     getMusicTierInfo,
     getCombatStats,
     ensureDailyQuests,
@@ -160,9 +161,9 @@ function buildProfileEmbed(guildId, member) {
             { name: '🎸 Trang Bị', value: `🎸+${u.weaponLevel} | 🛡️+${u.armorLevel} | 🎣+${u.rodLevel}`, inline: true },
             { name: '💰 Tài Sản', value: `🪙 **${u.gold.toLocaleString()}** | 💎 **${u.gem}**`, inline: true },
             { name: '🎒 Túi Đồ', value: `🧪\`${u.bag.potion}\` | 🧰\`${u.bag.chest}\` | 🎟️\`${u.bag.ticket}\``, inline: true },
-            { name: '🔔 Nhắc Điểm Danh DM', value: u.dmRemind ? '`Đang Bật`' : '`Đang Tắt`', inline: true }
+            { name: '🏆 Thành Tựu', value: `\`${u.claimedAchievements.length}/${ACHIEVEMENTS.length}\` (/thanhtuu)`, inline: true }
         )
-        .setFooter({ text: 'Bấm 📋 Nhiệm Vụ để nhận thưởng ngày, hoặc /nhacdao xem 7 Cảnh Giới!' });
+        .setFooter({ text: 'Bấm 📋 Nhiệm Vụ để nhận thưởng ngày, hoặc /thanhtuu xem 6 cột mốc!' });
 }
 
 function buildMusicTiersEmbed(guildId, member) {
@@ -185,6 +186,81 @@ function buildMusicTiersEmbed(guildId, member) {
             `*Treo kênh thoại có bot phát nhạc sẽ tự động tích lũy mỗi phút!*\n\n` +
             lines.join('\n\n')
         );
+}
+
+function buildAchievementsEmbed(guildId, member) {
+    const u = getUser(guildId, member.id, member.user.username);
+
+    const lines = ACHIEVEMENTS.map(a => {
+        const isClaimed = u.claimedAchievements.includes(a.key);
+        const isDone = a.check(u);
+        const icon = isClaimed ? '✅' : isDone ? '🎁' : '🔒';
+        const ticketPart = a.ticket > 0 ? ` | **+${a.ticket} 🎟️**` : '';
+        return (
+            `${icon} **${a.title}** (\`${a.progress(u)}\`)\n` +
+            `   └ ${a.desc} • Thưởng: **+${a.gold.toLocaleString()} 🪙** | **+${a.gem} 💎**${ticketPart}`
+        );
+    });
+
+    return new EmbedBuilder()
+        .setColor('#FFD700')
+        .setTitle(`🏆 BẢNG THÀNH TỰU VĨNH VIỄN • ${member.user.username.toUpperCase()}`)
+        .setDescription(
+            `Đã hoàn thành: **${u.claimedAchievements.length}/${ACHIEVEMENTS.length}** cột mốc\n\n` +
+            lines.join('\n\n')
+        );
+}
+
+function buildAchievementsButtons(guildId, member) {
+    const u = getUser(guildId, member.id, member.user.username);
+    const row1 = new ActionRowBuilder();
+    const row2 = new ActionRowBuilder();
+
+    ACHIEVEMENTS.forEach((a, idx) => {
+        const isClaimed = u.claimedAchievements.includes(a.key);
+        const canClaim = a.check(u) && !isClaimed;
+        const btn = new ButtonBuilder()
+            .setCustomId(`ach_claim:${a.key}:${member.id}`)
+            .setLabel(isClaimed ? `✅ ${a.title.slice(0, 14)}` : `🎁 ${a.title.slice(0, 14)}`)
+            .setStyle(canClaim ? ButtonStyle.Success : ButtonStyle.Secondary)
+            .setDisabled(!canClaim);
+
+        if (idx < 3) row1.addComponents(btn);
+        else row2.addComponents(btn);
+    });
+
+    const row3 = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId(`game_back:${member.id}`)
+            .setLabel('⬅️ Quay Lại Hồ Sơ')
+            .setStyle(ButtonStyle.Danger)
+    );
+
+    return [row1, row2, row3];
+}
+
+function claimAchievementReward(guildId, member, achKey) {
+    const ach = ACHIEVEMENTS.find(a => a.key === achKey);
+    if (!ach) return { error: '❌ Thành tựu không hợp lệ!' };
+
+    const u = getUser(guildId, member.id, member.user.username);
+    if (u.claimedAchievements.includes(ach.key)) {
+        return { error: '✅ Bạn đã nhận thưởng thành tựu này rồi!' };
+    }
+    if (!ach.check(u)) {
+        return { error: `⏳ Bạn chưa đạt điều kiện mở khóa (${ach.progress(u)})!` };
+    }
+
+    u.claimedAchievements.push(ach.key);
+    u.gold += ach.gold;
+    u.gem += ach.gem;
+    if (ach.ticket > 0) u.bag.ticket += ach.ticket;
+    saveDB();
+
+    const ticketText = ach.ticket > 0 ? ` & **+${ach.ticket} 🎟️ Vé Quay**` : '';
+    return {
+        message: `🏆 Mở khóa **${ach.title}**! Nhận **+${ach.gold.toLocaleString()} 🪙**, **+${ach.gem} 💎**${ticketText}!`
+    };
 }
 
 function buildUserGameRows(userId) {
@@ -272,6 +348,10 @@ function buildQuestsButtons(guildId, member) {
     );
 
     const row2 = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId(`game_achievements:${member.id}`)
+            .setLabel('🏆 Thành Tựu')
+            .setStyle(ButtonStyle.Primary),
         new ButtonBuilder()
             .setCustomId(`game_shop:${member.id}`)
             .setLabel('🏪 Cửa Hàng')
@@ -458,6 +538,51 @@ function buildShopButtons(userId) {
         new ButtonBuilder().setCustomId(`game_back:${userId}`).setLabel('⬅️ Quay Lại Hồ Sơ').setStyle(ButtonStyle.Danger)
     );
     return [row1, row2];
+}
+
+function handleShopBuy(guildId, member, action) {
+    const u = getUser(guildId, member.id, member.user.username);
+    let msg = '';
+
+    if (action === 'shop_buy_potion') {
+        if (u.gold < 150) return { error: '❌ Cần **150 🪙**!' };
+        u.gold -= 150;
+        u.bag.potion += 1;
+        msg = '✅ Đã mua **+1 🧪 Bình Máu Đại** vào túi đồ!';
+    } else if (action === 'shop_buy_charm') {
+        if (u.gem < 3) return { error: '❌ Cần **3 💎 Đá Quý**!' };
+        u.gem -= 3;
+        u.boostUntil = Math.max(Date.now(), u.boostUntil) + 15 * 60 * 1000;
+        msg = '🔥 Đã kích hoạt **Bùa May Mắn x2 Vàng & EXP** trong 15 phút (Cộng dồn với Boost Nhạc Đạo & Ban Nhạc)!';
+    } else if (action === 'shop_buy_chest') {
+        if (u.gold < 400) return { error: '❌ Cần **400 🪙**!' };
+        u.gold -= 400;
+        const winGold = 250 + Math.floor(Math.random() * 600);
+        const winGem = Math.floor(Math.random() * 4);
+        u.gold += winGold;
+        u.gem += winGem;
+        addExp(guildId, member.id, member.user.username, 120);
+        msg = `🧰 Mở Rương Kho Báu nhận được: **+${winGold.toLocaleString()} 🪙**, **+${winGem} 💎** và **+120 EXP**!`;
+    } else if (action === 'shop_buy_rod') {
+        const cost = u.rodLevel * 300;
+        if (u.gold < cost) return { error: `❌ Cần **${cost.toLocaleString()} 🪙**!` };
+        u.gold -= cost;
+        u.rodLevel += 1;
+        msg = `🎣 Nâng cấp thành công **Cần Câu +${u.rodLevel}**!`;
+    } else if (action === 'shop_buy_title') {
+        if (u.customTitle === 'Trùm Phòng Trà') {
+            return { error: '✅ Bạn đã sở hữu danh hiệu **[Trùm Phòng Trà]** rồi!' };
+        }
+        if (u.gem < 20) return { error: '❌ Cần **20 💎 Đá Quý**!' };
+        u.gem -= 20;
+        u.customTitle = 'Trùm Phòng Trà';
+        msg = '👑 Chúc mừng! Bạn đã sở hữu danh hiệu phụ **[Trùm Phòng Trà]**!';
+    } else {
+        return { error: '❌ Vật phẩm không hợp lệ!' };
+    }
+
+    saveDB();
+    return { message: msg };
 }
 
 function handleHunt(guildId, member) {
@@ -753,8 +878,15 @@ function transferGold(guildId, senderMember, receiverMember, amount) {
     return { embed };
 }
 
-function buildLeaderboardEmbed(guild) {
-    const top = getTopUsers(guild.id, 'level', 10);
+function buildLeaderboardEmbed(guild, sortBy = 'level') {
+    const validSort = ['level', 'music', 'gold'].includes(sortBy) ? sortBy : 'level';
+    const titleMap = {
+        level: 'CẤP ĐỘ CAO THỦ',
+        music: 'THỜI GIAN NGHE NHẠC',
+        gold: 'ĐẠI GIA TÀI PHÚ'
+    };
+
+    const top = getTopUsers(guild.id, validSort, 10);
     const lines = top.map((u, idx) => {
         const medal = idx === 0 ? '🥇' : idx === 1 ? '🥈' : idx === 2 ? '🥉' : `**#${idx + 1}**`;
         const { minutes, current } = getMusicTierInfo(u.musicSeconds);
@@ -763,7 +895,7 @@ function buildLeaderboardEmbed(guild) {
 
     return new EmbedBuilder()
         .setColor('#F1C40F')
-        .setTitle(`🏆 BẢNG XẾP HẠNG CAO THỦ NHẠC ĐẠO • ${guild.name.toUpperCase()}`)
+        .setTitle(`🏆 BXH ${titleMap[validSort]} • ${guild.name.toUpperCase()}`)
         .setDescription(lines.length ? lines.join('\n') : 'Chưa có ai cày cuốc trong máy chủ này!')
         .setTimestamp();
 }
@@ -773,6 +905,9 @@ module.exports = {
     claimDailyReward,
     buildProfileEmbed,
     buildMusicTiersEmbed,
+    buildAchievementsEmbed,
+    buildAchievementsButtons,
+    claimAchievementReward,
     buildUserGameRows,
     buildQuestsEmbed,
     buildQuestsButtons,
@@ -783,6 +918,7 @@ module.exports = {
     handleHeal,
     buildShopEmbed,
     buildShopButtons,
+    handleShopBuy,
     handleHunt,
     handleMine,
     handleFish,
