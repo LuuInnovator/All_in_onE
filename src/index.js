@@ -23,7 +23,11 @@ const client = new Client({
         GatewayIntentBits.GuildMessages,
         GatewayIntentBits.MessageContent,
         GatewayIntentBits.GuildVoiceStates
-    ]
+    ],
+    rest: {
+        timeout: 30000,
+        retries: 3
+    }
 });
 
 const OWNER_ID = (process.env.OWNER_ID || '').trim();

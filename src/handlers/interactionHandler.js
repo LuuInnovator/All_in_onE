@@ -1,4 +1,4 @@
-const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags } = require('discord.js');
 const {
     playSong,
     enqueuePrebuiltSongs,
@@ -70,6 +70,7 @@ const {
 const OWNER_ID = (process.env.OWNER_ID || '').trim();
 const pvpGames = new Map();
 const arenaChallenges = new Map();
+const EPH = MessageFlags.Ephemeral;
 
 function isOwner(userId) {
     return Boolean(OWNER_ID) && userId === OWNER_ID;
@@ -87,13 +88,7 @@ function createArenaChallenge(guildId, challengerMember, opponentMember, bet) {
     if (u2.gold < bet) return { content: `❌ Đối thủ **${opponentMember.user.username}** không đủ **${bet.toLocaleString()} 🪙**!` };
 
     const duelId = `${Date.now()}_${challengerMember.id}`;
-    arenaChallenges.set(duelId, {
-        guildId,
-        p1: challengerMember.id,
-        p2: opponentMember.id,
-        bet
-    });
-
+    arenaChallenges.set(duelId, { guildId, p1: challengerMember.id, p2: opponentMember.id, bet });
     setTimeout(() => arenaChallenges.delete(duelId), 60000);
 
     const row = new ActionRowBuilder().addComponents(
@@ -134,7 +129,6 @@ function createPvpChallenge(guildId, challenger, opponent, bet) {
         bet,
         moves: {}
     });
-
     setTimeout(() => pvpGames.delete(matchId), 60000);
 
     const row = new ActionRowBuilder().addComponents(
@@ -160,16 +154,14 @@ async function handleInteraction(interaction, client) {
         if (interaction.isButton() && interaction.customId.startsWith('dm_daily:')) {
             const [, guildId, ownerId] = interaction.customId.split(':');
             if (!isGuildApproved(guildId)) {
-                return interaction.reply({ content: '⛔ Máy chủ này hiện không còn được cấp phép sử dụng bot.', ephemeral: true });
+                return interaction.reply({ content: '⛔ Máy chủ này hiện không còn được cấp phép sử dụng bot.', flags: EPH });
             }
             if (interaction.user.id !== ownerId) {
-                return interaction.reply({ content: '⚠️ Nút điểm danh này không dành cho bạn!', ephemeral: true });
+                return interaction.reply({ content: '⚠️ Nút điểm danh này không dành cho bạn!', flags: EPH });
             }
 
             const res = claimDailyReward(guildId, interaction.user.id, interaction.user.username);
-            if (res.error) {
-                return interaction.update({ content: res.error, embeds: [], components: [] });
-            }
+            if (res.error) return interaction.update({ content: res.error, embeds: [], components: [] });
 
             const disabledRow = new ActionRowBuilder().addComponents(
                 new ButtonBuilder()
@@ -178,7 +170,6 @@ async function handleInteraction(interaction, client) {
                     .setStyle(ButtonStyle.Secondary)
                     .setDisabled(true)
             );
-
             return interaction.update({ embeds: [res.embed], components: [disabledRow] });
         }
 
@@ -186,21 +177,20 @@ async function handleInteraction(interaction, client) {
 
         if (interaction.isChatInputCommand() && interaction.commandName === 'duyetserver') {
             if (!isOwner(interaction.user.id)) {
-                return interaction.reply({ content: '⛔ Chỉ chủ sở hữu bot (`OWNER_ID`) mới có quyền sử dụng lệnh này!', ephemeral: true });
+                return interaction.reply({ content: '⛔ Chỉ chủ sở hữu bot (`OWNER_ID`) mới có quyền sử dụng lệnh này!', flags: EPH });
             }
-
             const action = interaction.options.getString('hanh_dong');
             const targetGuildId = (interaction.options.getString('server_id') || interaction.guild.id).trim();
 
             if (action === 'duyet') {
                 approveGuild(targetGuildId);
-                return interaction.reply({ content: `✅ Đã **CẤP PHÉP** cho bot hoạt động tại máy chủ ID: \`${targetGuildId}\`!`, ephemeral: true });
+                return interaction.reply({ content: `✅ Đã **CẤP PHÉP** cho bot hoạt động tại máy chủ ID: \`${targetGuildId}\`!`, flags: EPH });
             }
             if (action === 'huy') {
                 revokeGuild(targetGuildId);
                 cleanupQueue(targetGuildId);
                 clearBoss(targetGuildId);
-                return interaction.reply({ content: `⛔ Đã **THU HỒI QUYỀN** hoạt động của bot tại máy chủ ID: \`${targetGuildId}\`!`, ephemeral: true });
+                return interaction.reply({ content: `⛔ Đã **THU HỒI QUYỀN** hoạt động của bot tại máy chủ ID: \`${targetGuildId}\`!`, flags: EPH });
             }
             if (action === 'danhsach') {
                 const list = getApprovedGuilds();
@@ -210,20 +200,20 @@ async function handleInteraction(interaction, client) {
                         return `${i + 1}. **${g ? g.name : 'Server ngoài cache'}** (\`${id}\`)`;
                     }).join('\n')
                     : '_Chưa có server nào được cấp phép._';
-                return interaction.reply({ content: `📋 **Danh sách máy chủ được cấp phép (${list.length}):**\n${formatted}`, ephemeral: true });
+                return interaction.reply({ content: `📋 **Danh sách máy chủ được cấp phép (${list.length}):**\n${formatted}`, flags: EPH });
             }
             if (action === 'roi') {
                 revokeGuild(interaction.guild.id);
                 cleanupQueue(interaction.guild.id);
                 clearBoss(interaction.guild.id);
-                await interaction.reply({ content: '👋 Bot đang rời khỏi máy chủ này theo lệnh chủ sở hữu...', ephemeral: true });
+                await interaction.reply({ content: '👋 Bot đang rời khỏi máy chủ này theo lệnh chủ sở hữu...', flags: EPH });
                 return interaction.guild.leave();
             }
         }
 
         if (interaction.isChatInputCommand() && interaction.commandName === 'give') {
             if (!isOwner(interaction.user.id)) {
-                return interaction.reply({ content: '⛔ Chỉ chủ sở hữu bot (`OWNER_ID`) mới có quyền dùng lệnh này!', ephemeral: true });
+                return interaction.reply({ content: '⛔ Chỉ chủ sở hữu bot (`OWNER_ID`) mới có quyền dùng lệnh này!', flags: EPH });
             }
             const target = interaction.options.getUser('nguoi_nhan');
             const type = interaction.options.getString('loai');
@@ -236,16 +226,14 @@ async function handleInteraction(interaction, client) {
             saveDB();
 
             const label = type === 'gold' ? '🪙 Vàng' : type === 'gem' ? '💎 Đá Quý' : '🎟️ Vé Quay';
-            return interaction.reply({
-                content: `🎁 Đã trao tặng **+${amount.toLocaleString()} ${label}** cho <@${target.id}>!`
-            });
+            return interaction.reply({ content: `🎁 Đã trao tặng **+${amount.toLocaleString()} ${label}** cho <@${target.id}>!` });
         }
 
         if (!isGuildApproved(interaction.guild.id)) {
             if (interaction.isRepliable()) {
                 return interaction.reply({
                     content: '🔒 **Bot chưa được chủ sở hữu cấp phép hoạt động tại máy chủ này.**\n*(Chủ bot dùng lệnh `/duyetserver` hoặc `!duyet` để mở khóa)*',
-                    ephemeral: true
+                    flags: EPH
                 });
             }
             return;
@@ -256,25 +244,25 @@ async function handleInteraction(interaction, client) {
 
             if (commandName === 'play') {
                 const voiceChannel = interaction.member.voice.channel;
-                if (!voiceChannel) return interaction.reply({ content: '🔊 Bạn cần vào kênh thoại trước!', ephemeral: true });
+                if (!voiceChannel) return interaction.reply({ content: '🔊 Bạn cần vào kênh thoại trước!', flags: EPH });
                 const query = interaction.options.getString('bai_hat');
                 await interaction.reply(`🔍 Đang tìm kiếm: **${query}**...`);
                 await playSong(interaction.guild, interaction.channel, voiceChannel, query, interaction.member);
             } else if (commandName === 'seek') {
                 const queue = getQueue(interaction.guild.id);
-                if (!queue) return interaction.reply({ content: '❌ Hiện không có bài hát nào đang phát!', ephemeral: true });
+                if (!queue) return interaction.reply({ content: '❌ Hiện không có bài hát nào đang phát!', flags: EPH });
                 if (!interaction.member.voice.channel || interaction.member.voice.channel.id !== queue.voiceChannel.id) {
-                    return interaction.reply({ content: '🔊 Bạn phải ở cùng kênh thoại với bot!', ephemeral: true });
+                    return interaction.reply({ content: '🔊 Bạn phải ở cùng kênh thoại với bot!', flags: EPH });
                 }
                 const targetSec = interaction.options.getInteger('giay');
-                await interaction.deferReply({ ephemeral: true });
+                await interaction.deferReply({ flags: EPH });
                 const res = await seekSong(interaction.guild.id, targetSec);
                 if (res.error) return interaction.editReply({ content: res.error });
                 await interaction.editReply({ content: `⏩ Đã tua bài hát tới mốc **${res.formatted}**!` });
             } else if (commandName === 'nowplaying') {
                 const queue = getQueue(interaction.guild.id);
                 if (!queue || !queue.songs.length) {
-                    return interaction.reply({ content: '❌ Hiện không có bài hát nào đang phát!', ephemeral: true });
+                    return interaction.reply({ content: '❌ Hiện không có bài hát nào đang phát!', flags: EPH });
                 }
                 await interaction.reply({
                     embeds: [createNowPlayingEmbed(queue.songs[0], queue)],
@@ -288,9 +276,9 @@ async function handleInteraction(interaction, client) {
                 await interaction.editReply({ embeds: [embed] });
             } else if (commandName === 'volume') {
                 const queue = getQueue(interaction.guild.id);
-                if (!queue) return interaction.reply({ content: '❌ Hiện không có bài hát nào đang phát!', ephemeral: true });
+                if (!queue) return interaction.reply({ content: '❌ Hiện không có bài hát nào đang phát!', flags: EPH });
                 if (!interaction.member.voice.channel || interaction.member.voice.channel.id !== queue.voiceChannel.id) {
-                    return interaction.reply({ content: '🔊 Bạn phải ở cùng kênh thoại với bot!', ephemeral: true });
+                    return interaction.reply({ content: '🔊 Bạn phải ở cùng kênh thoại với bot!', flags: EPH });
                 }
                 const pct = interaction.options.getInteger('muc');
                 queue.volume = Number((pct / 100).toFixed(2));
@@ -298,41 +286,41 @@ async function handleInteraction(interaction, client) {
                 await interaction.reply(`🔊 Đã chỉnh âm lượng thành **${pct}%**!`);
             } else if (commandName === 'loop') {
                 const queue = getQueue(interaction.guild.id);
-                if (!queue) return interaction.reply({ content: '❌ Hiện không có bài hát nào đang phát!', ephemeral: true });
+                if (!queue) return interaction.reply({ content: '❌ Hiện không có bài hát nào đang phát!', flags: EPH });
                 if (!interaction.member.voice.channel || interaction.member.voice.channel.id !== queue.voiceChannel.id) {
-                    return interaction.reply({ content: '🔊 Bạn phải ở cùng kênh thoại với bot!', ephemeral: true });
+                    return interaction.reply({ content: '🔊 Bạn phải ở cùng kênh thoại với bot!', flags: EPH });
                 }
                 queue.loop = interaction.options.getString('che_do');
                 const labelMap = { off: 'Tắt lặp', song: 'Lặp 1 bài hiện tại', queue: 'Lặp toàn bộ hàng đợi' };
                 await interaction.reply(`🔁 Đã chuyển chế độ lặp sang: **${labelMap[queue.loop]}**!`);
             } else if (commandName === 'skip') {
                 const queue = getQueue(interaction.guild.id);
-                if (!queue) return interaction.reply({ content: '❌ Hiện không có bài hát nào đang phát!', ephemeral: true });
+                if (!queue) return interaction.reply({ content: '❌ Hiện không có bài hát nào đang phát!', flags: EPH });
                 if (!interaction.member.voice.channel || interaction.member.voice.channel.id !== queue.voiceChannel.id) {
-                    return interaction.reply({ content: '🔊 Bạn phải ở cùng kênh thoại với bot!', ephemeral: true });
+                    return interaction.reply({ content: '🔊 Bạn phải ở cùng kênh thoại với bot!', flags: EPH });
                 }
                 const res = skipSong(interaction.guild.id);
-                if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+                if (res.error) return interaction.reply({ content: res.error, flags: EPH });
                 await interaction.reply('⏭️ Đã bỏ qua bài hát hiện tại!');
             } else if (commandName === 'stop') {
                 const queue = getQueue(interaction.guild.id);
-                if (!queue) return interaction.reply({ content: '❌ Bot hiện không phát nhạc!', ephemeral: true });
+                if (!queue) return interaction.reply({ content: '❌ Bot hiện không phát nhạc!', flags: EPH });
                 if (!interaction.member.voice.channel || interaction.member.voice.channel.id !== queue.voiceChannel.id) {
-                    return interaction.reply({ content: '🔊 Bạn phải ở cùng kênh thoại với bot!', ephemeral: true });
+                    return interaction.reply({ content: '🔊 Bạn phải ở cùng kênh thoại với bot!', flags: EPH });
                 }
                 cleanupQueue(interaction.guild.id);
                 await interaction.reply('⏹️ Đã dừng nhạc và rời khỏi kênh thoại!');
             } else if (commandName === 'queue') {
                 const queue = getQueue(interaction.guild.id);
                 if (!queue || !queue.songs.length) {
-                    return interaction.reply({ content: '📜 Hàng đợi hiện đang trống!', ephemeral: true });
+                    return interaction.reply({ content: '📜 Hàng đợi hiện đang trống!', flags: EPH });
                 }
                 await interaction.reply({ embeds: [buildQueueEmbed(queue)] });
             } else if (commandName === 'xoa') {
                 const queue = getQueue(interaction.guild.id);
                 const idx = interaction.options.getInteger('vi_tri');
                 if (!queue || idx >= queue.songs.length) {
-                    return interaction.reply({ content: '⚠️ Không tìm thấy bài hát ở vị trí này trong danh sách chờ!', ephemeral: true });
+                    return interaction.reply({ content: '⚠️ Không tìm thấy bài hát ở vị trí này trong danh sách chờ!', flags: EPH });
                 }
                 const [removed] = queue.songs.splice(idx, 1);
                 await interaction.reply(`🗑️ Đã xóa **${removed.title}** khỏi hàng đợi!`);
@@ -370,7 +358,7 @@ async function handleInteraction(interaction, client) {
                     content: u.dmRemind
                         ? '🔔 **Đã BẬT** tự động nhắn tin riêng (DM) nhắc nhở điểm danh & thông báo phần quà hằng ngày!'
                         : '🔕 **Đã TẮT** thông báo nhắc nhở điểm danh qua tin nhắn riêng.',
-                    ephemeral: true
+                    flags: EPH
                 });
             } else if (commandName === 'bang') {
                 const action = interaction.options.getString('hanh_dong') || 'xem';
@@ -379,7 +367,7 @@ async function handleInteraction(interaction, client) {
 
                 if (action === 'tao') {
                     const res = createBand(interaction.guild.id, interaction.member, param);
-                    if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+                    if (res.error) return interaction.reply({ content: res.error, flags: EPH });
                     return interaction.reply({
                         content: `🎉 Chúc mừng! Bạn đã thành lập Ban Nhạc **${res.band.name}**!`,
                         embeds: [buildBandEmbed(interaction.guild.id, interaction.member)],
@@ -388,7 +376,7 @@ async function handleInteraction(interaction, client) {
                 }
                 if (action === 'vao') {
                     const res = joinBand(interaction.guild.id, interaction.member, param);
-                    if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+                    if (res.error) return interaction.reply({ content: res.error, flags: EPH });
                     return interaction.reply({
                         content: `✅ Bạn đã gia nhập Ban Nhạc **${res.band.name}**!`,
                         embeds: [buildBandEmbed(interaction.guild.id, interaction.member)],
@@ -398,7 +386,7 @@ async function handleInteraction(interaction, client) {
                 if (action === 'conghien') {
                     const amount = parseInt(param, 10);
                     const res = donateBand(interaction.guild.id, interaction.member, amount);
-                    if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+                    if (res.error) return interaction.reply({ content: res.error, flags: EPH });
                     return interaction.reply({
                         content: `💎 <@${interaction.member.id}> đã cống hiến **${amount.toLocaleString()} 🪙** giúp Ban Nhạc **${res.band.name}** tăng thêm **+${res.gainedMinutes} phút cộng hưởng** (Hiện đạt **Lv.${res.bonus.bandLevel}**)!`,
                         embeds: [buildBandEmbed(interaction.guild.id, interaction.member)],
@@ -406,9 +394,9 @@ async function handleInteraction(interaction, client) {
                     });
                 }
                 if (action === 'kick') {
-                    if (!targetUser) return interaction.reply({ content: '⚠️ Hãy chọn thành viên muốn mời rời bang ở mục `thanh_vien`!', ephemeral: true });
+                    if (!targetUser) return interaction.reply({ content: '⚠️ Hãy chọn thành viên muốn mời rời bang ở mục `thanh_vien`!', flags: EPH });
                     const res = kickBandMember(interaction.guild.id, interaction.member, targetUser.id);
-                    if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+                    if (res.error) return interaction.reply({ content: res.error, flags: EPH });
                     return interaction.reply({
                         content: `👢 Trưởng bang đã mời <@${res.kickedUserId}> rời khỏi Ban Nhạc **${res.band.name}**.`,
                         embeds: [buildBandEmbed(interaction.guild.id, interaction.member)],
@@ -417,7 +405,7 @@ async function handleInteraction(interaction, client) {
                 }
                 if (action === 'roi') {
                     const res = leaveBand(interaction.guild.id, interaction.member);
-                    if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+                    if (res.error) return interaction.reply({ content: res.error, flags: EPH });
                     return interaction.reply({ content: res.message });
                 }
 
@@ -428,14 +416,14 @@ async function handleInteraction(interaction, client) {
             } else if (commandName === 'dautruong') {
                 const opponent = interaction.options.getMember('doi_thu');
                 const bet = interaction.options.getInteger('tien_cuoc');
-                if (!opponent) return interaction.reply({ content: '❌ Không tìm thấy đối thủ trong server!', ephemeral: true });
+                if (!opponent) return interaction.reply({ content: '❌ Không tìm thấy đối thủ trong server!', flags: EPH });
                 await interaction.reply(createArenaChallenge(interaction.guild.id, interaction.member, opponent, bet));
             } else if (commandName === 'chuyenvang') {
                 const receiver = interaction.options.getMember('nguoi_nhan');
                 const amount = interaction.options.getInteger('so_vang');
-                if (!receiver) return interaction.reply({ content: '❌ Không tìm thấy người nhận trong server!', ephemeral: true });
+                if (!receiver) return interaction.reply({ content: '❌ Không tìm thấy người nhận trong server!', flags: EPH });
                 const res = transferGold(interaction.guild.id, interaction.member, receiver, amount);
-                if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+                if (res.error) return interaction.reply({ content: res.error, flags: EPH });
                 await interaction.reply({ embeds: [res.embed] });
             } else if (commandName === 'boss') {
                 const boss = spawnBoss(interaction.guild.id);
@@ -454,7 +442,7 @@ async function handleInteraction(interaction, client) {
             } else if (commandName === 'pvp') {
                 const opponent = interaction.options.getMember('doi_thu');
                 const bet = interaction.options.getInteger('tien_cuoc');
-                if (!opponent) return interaction.reply({ content: '❌ Không tìm thấy đối thủ trong server!', ephemeral: true });
+                if (!opponent) return interaction.reply({ content: '❌ Không tìm thấy đối thủ trong server!', flags: EPH });
                 await interaction.reply(createPvpChallenge(interaction.guild.id, interaction.member, opponent, bet));
             } else if (commandName === 'top') {
                 const sortBy = interaction.options.getString('loai') || 'level';
@@ -470,7 +458,7 @@ async function handleInteraction(interaction, client) {
             if (id.startsWith('music_')) {
                 const queue = getQueue(interaction.guild.id);
                 if (!queue || !queue.songs.length) {
-                    return interaction.reply({ content: '❌ Hiện không có bài hát nào đang phát!', ephemeral: true });
+                    return interaction.reply({ content: '❌ Hiện không có bài hát nào đang phát!', flags: EPH });
                 }
                 queue.controlMessage = interaction.message;
 
@@ -478,10 +466,10 @@ async function handleInteraction(interaction, client) {
                     const currentSong = queue.songs[0];
                     const u = getUser(interaction.guild.id, interaction.user.id, interaction.user.username);
                     if (u.playlist.length >= 20) {
-                        return interaction.reply({ content: '⚠️ Playlist của bạn đã đầy (tối đa 20 bài)!', ephemeral: true });
+                        return interaction.reply({ content: '⚠️ Playlist của bạn đã đầy (tối đa 20 bài)!', flags: EPH });
                     }
                     if (u.playlist.some(s => s.url === currentSong.url)) {
-                        return interaction.reply({ content: '✅ Bài hát này đã có sẵn trong Playlist của bạn!', ephemeral: true });
+                        return interaction.reply({ content: '✅ Bài hát này đã có sẵn trong Playlist của bạn!', flags: EPH });
                     }
                     u.playlist.push({
                         title: currentSong.title,
@@ -491,7 +479,7 @@ async function handleInteraction(interaction, client) {
                         thumbnail: currentSong.thumbnail || ''
                     });
                     saveDB();
-                    return interaction.reply({ content: `❤️ Đã lưu **${currentSong.title}** vào Playlist cá nhân của bạn!`, ephemeral: true });
+                    return interaction.reply({ content: `❤️ Đã lưu **${currentSong.title}** vào Playlist cá nhân của bạn!`, flags: EPH });
                 }
 
                 if (id === 'music_refresh') {
@@ -502,7 +490,7 @@ async function handleInteraction(interaction, client) {
                 }
 
                 if (!interaction.member.voice.channel || interaction.member.voice.channel.id !== queue.voiceChannel.id) {
-                    return interaction.reply({ content: '🔊 Bạn phải ở cùng kênh thoại với bot mới dùng được nút này!', ephemeral: true });
+                    return interaction.reply({ content: '🔊 Bạn phải ở cùng kênh thoại với bot mới dùng được nút này!', flags: EPH });
                 }
 
                 if (id === 'music_pause_resume') {
@@ -524,8 +512,8 @@ async function handleInteraction(interaction, client) {
                     });
                 } else if (id === 'music_skip') {
                     const res = skipSong(interaction.guild.id);
-                    if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
-                    await interaction.reply({ content: '⏭️ Đã bỏ qua bài hát hiện tại!', ephemeral: true });
+                    if (res.error) return interaction.reply({ content: res.error, flags: EPH });
+                    await interaction.reply({ content: '⏭️ Đã bỏ qua bài hát hiện tại!', flags: EPH });
                 } else if (id === 'music_loop') {
                     queue.loop = queue.loop === 'off' ? 'song' : queue.loop === 'song' ? 'queue' : 'off';
                     await interaction.update({
@@ -534,7 +522,7 @@ async function handleInteraction(interaction, client) {
                     });
                 } else if (id === 'music_shuffle') {
                     if (queue.songs.length <= 2) {
-                        return interaction.reply({ content: '⚠️ Cần ít nhất 3 bài trong hàng đợi để trộn!', ephemeral: true });
+                        return interaction.reply({ content: '⚠️ Cần ít nhất 3 bài trong hàng đợi để trộn!', flags: EPH });
                     }
                     const current = queue.songs[0];
                     const rest = queue.songs.slice(1);
@@ -543,7 +531,7 @@ async function handleInteraction(interaction, client) {
                         [rest[i], rest[j]] = [rest[j], rest[i]];
                     }
                     queue.songs = [current, ...rest];
-                    await interaction.reply({ content: '🔀 Đã xáo trộn ngẫu nhiên danh sách bài chờ!', ephemeral: true });
+                    await interaction.reply({ content: '🔀 Đã xáo trộn ngẫu nhiên danh sách bài chờ!', flags: EPH });
                 } else if (id === 'music_vol_down' || id === 'music_vol_up') {
                     const delta = id === 'music_vol_up' ? 0.2 : -0.2;
                     queue.volume = Math.max(0.2, Math.min(2.0, Number((queue.volume + delta).toFixed(1))));
@@ -556,7 +544,7 @@ async function handleInteraction(interaction, client) {
                     });
                 } else if (id === 'music_filter') {
                     if (queue.isProcessing || Date.now() < (queue.filterLockUntil || 0)) {
-                        return interaction.reply({ content: '⏳ Đang chuyển hiệu ứng âm thanh, chờ 1 giây nhé!', ephemeral: true });
+                        return interaction.reply({ content: '⏳ Đang chuyển hiệu ứng âm thanh, chờ 1 giây nhé!', flags: EPH });
                     }
                     queue.filterLockUntil = Date.now() + 1500;
                     const resumeAt = getElapsedSeconds(queue);
@@ -574,13 +562,13 @@ async function handleInteraction(interaction, client) {
             if (id.startsWith('pl_')) {
                 const [action, ownerId] = id.split(':');
                 if (ownerId && interaction.user.id !== ownerId) {
-                    return interaction.reply({ content: '⚠️ Đây là Playlist của người khác!', ephemeral: true });
+                    return interaction.reply({ content: '⚠️ Đây là Playlist của người khác!', flags: EPH });
                 }
                 const u = getUser(interaction.guild.id, interaction.user.id, interaction.user.username);
                 if (action === 'pl_play_all') {
                     const voiceChannel = interaction.member.voice.channel;
-                    if (!voiceChannel) return interaction.reply({ content: '🔊 Bạn cần vào kênh thoại trước!', ephemeral: true });
-                    if (!u.playlist.length) return interaction.reply({ content: '⚠️ Playlist trống!', ephemeral: true });
+                    if (!voiceChannel) return interaction.reply({ content: '🔊 Bạn cần vào kênh thoại trước!', flags: EPH });
+                    if (!u.playlist.length) return interaction.reply({ content: '⚠️ Playlist trống!', flags: EPH });
                     await interaction.reply(`▶️ Đang nạp **${u.playlist.length} bài hát** từ Playlist cá nhân...`);
                     await enqueuePrebuiltSongs(interaction.guild, interaction.channel, voiceChannel, u.playlist, interaction.member);
                 } else if (action === 'pl_clear') {
@@ -593,27 +581,24 @@ async function handleInteraction(interaction, client) {
             if (id.startsWith('band_')) {
                 const [action, ownerId] = id.split(':');
                 if (ownerId && interaction.user.id !== ownerId) {
-                    return interaction.reply({ content: '⚠️ Hãy gõ `/bang` hoặc `!bang` để mở bảng Ban Nhạc của bạn!', ephemeral: true });
+                    return interaction.reply({ content: '⚠️ Hãy gõ `/bang` hoặc `!bang` để mở bảng Ban Nhạc của bạn!', flags: EPH });
                 }
                 if (action === 'band_leave') {
                     const res = leaveBand(interaction.guild.id, interaction.member);
-                    if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+                    if (res.error) return interaction.reply({ content: res.error, flags: EPH });
                     await interaction.update({
                         content: res.message,
                         embeds: [buildBandEmbed(interaction.guild.id, interaction.member)],
                         components: buildBandButtons(interaction.guild.id, interaction.member)
                     });
                 } else if (action === 'band_top') {
-                    await interaction.reply({
-                        embeds: [buildBandLeaderboardEmbed(interaction.guild)],
-                        ephemeral: true
-                    });
+                    await interaction.reply({ embeds: [buildBandLeaderboardEmbed(interaction.guild)], flags: EPH });
                 }
             }
 
             if (id === 'boss_attack') {
                 const res = attackBoss(interaction.guild.id, interaction.member);
-                if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+                if (res.error) return interaction.reply({ content: res.error, flags: EPH });
 
                 if (res.winEmbed) {
                     await interaction.update({
@@ -633,11 +618,9 @@ async function handleInteraction(interaction, client) {
             if (id.startsWith('arena_')) {
                 const [action, duelId] = id.split(':');
                 const duel = arenaChallenges.get(duelId);
-                if (!duel) {
-                    return interaction.reply({ content: '⌛ Lời khiêu chiến Đấu Trường đã hết hạn!', ephemeral: true });
-                }
+                if (!duel) return interaction.reply({ content: '⌛ Lời khiêu chiến Đấu Trường đã hết hạn!', flags: EPH });
                 if (interaction.user.id !== duel.p2) {
-                    return interaction.reply({ content: '⚠️ Chỉ người bị khiêu chiến mới có thể bấm nút này!', ephemeral: true });
+                    return interaction.reply({ content: '⚠️ Chỉ người bị khiêu chiến mới có thể bấm nút này!', flags: EPH });
                 }
 
                 arenaChallenges.delete(duelId);
@@ -651,34 +634,30 @@ async function handleInteraction(interaction, client) {
 
                 const m1 = await interaction.guild.members.fetch(duel.p1).catch(() => null);
                 const m2 = interaction.member;
-                if (!m1) {
-                    return interaction.update({ content: '❌ Không tìm thấy người khiêu chiến trong máy chủ!', embeds: [], components: [] });
-                }
+                if (!m1) return interaction.update({ content: '❌ Không tìm thấy người khiêu chiến trong máy chủ!', embeds: [], components: [] });
 
                 const res = simulateRpgArena(interaction.guild.id, m1, m2, duel.bet);
-                if (res.error) {
-                    return interaction.update({ content: res.error, embeds: [], components: [] });
-                }
+                if (res.error) return interaction.update({ content: res.error, embeds: [], components: [] });
                 await interaction.update({ content: null, embeds: [res.embed], components: [] });
             }
 
             if (id.startsWith('pvp:')) {
                 const [, matchId, move] = id.split(':');
                 const match = pvpGames.get(matchId);
-                if (!match) return interaction.reply({ content: '⌛ Trận đấu đã kết thúc hoặc hết hạn!', ephemeral: true });
+                if (!match) return interaction.reply({ content: '⌛ Trận đấu đã kết thúc hoặc hết hạn!', flags: EPH });
 
                 const uid = interaction.user.id;
                 if (uid !== match.p1 && uid !== match.p2) {
-                    return interaction.reply({ content: '⚠️ Bạn không phải người tham gia trận đấu này!', ephemeral: true });
+                    return interaction.reply({ content: '⚠️ Bạn không phải người tham gia trận đấu này!', flags: EPH });
                 }
                 if (match.moves[uid]) {
-                    return interaction.reply({ content: '✅ Bạn đã chọn nước đi rồi, đang chờ đối thủ!', ephemeral: true });
+                    return interaction.reply({ content: '✅ Bạn đã chọn nước đi rồi, đang chờ đối thủ!', flags: EPH });
                 }
 
                 match.moves[uid] = move;
 
                 if (!match.moves[match.p1] || !match.moves[match.p2]) {
-                    return interaction.reply({ content: '🔒 Bạn đã khóa lựa chọn! Đang chờ đối thủ chọn...', ephemeral: true });
+                    return interaction.reply({ content: '🔒 Bạn đã khóa lựa chọn! Đang chờ đối thủ chọn...', flags: EPH });
                 }
 
                 pvpGames.delete(matchId);
@@ -730,10 +709,10 @@ async function handleInteraction(interaction, client) {
             if (id.startsWith('ach_claim:')) {
                 const [, achKey, ownerId] = id.split(':');
                 if (ownerId && interaction.user.id !== ownerId) {
-                    return interaction.reply({ content: '⚠️ Đây là bảng Thành Tựu của người khác!', ephemeral: true });
+                    return interaction.reply({ content: '⚠️ Đây là bảng Thành Tựu của người khác!', flags: EPH });
                 }
                 const res = claimAchievementReward(interaction.guild.id, interaction.member, achKey);
-                if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+                if (res.error) return interaction.reply({ content: res.error, flags: EPH });
                 const notice = new EmbedBuilder().setColor('#2ECC71').setDescription(res.message);
                 await interaction.update({
                     embeds: [buildAchievementsEmbed(interaction.guild.id, interaction.member), notice],
@@ -746,7 +725,7 @@ async function handleInteraction(interaction, client) {
                 if (ownerId && interaction.user.id !== ownerId) {
                     return interaction.reply({
                         content: '⚠️ Đây là bảng điều khiển của người khác! Hãy gõ `/rpg` hoặc `!rpg` để mở bảng của riêng bạn.',
-                        ephemeral: true
+                        flags: EPH
                     });
                 }
 
@@ -756,31 +735,31 @@ async function handleInteraction(interaction, client) {
 
                 if (action === 'game_hunt') {
                     const res = handleHunt(guildId, member);
-                    if (res.content) return interaction.reply({ content: res.content, ephemeral: true });
+                    if (res.content) return interaction.reply({ content: res.content, flags: EPH });
                     await interaction.update({ embeds: [buildProfileEmbed(guildId, member), res.embed], components: rows });
                 } else if (action === 'game_mine') {
                     const res = handleMine(guildId, member);
-                    if (res.content) return interaction.reply({ content: res.content, ephemeral: true });
+                    if (res.content) return interaction.reply({ content: res.content, flags: EPH });
                     await interaction.update({ embeds: [buildProfileEmbed(guildId, member), res.embed], components: rows });
                 } else if (action === 'game_fish') {
                     const res = handleFish(guildId, member);
-                    if (res.content) return interaction.reply({ content: res.content, ephemeral: true });
+                    if (res.content) return interaction.reply({ content: res.content, flags: EPH });
                     await interaction.update({ embeds: [buildProfileEmbed(guildId, member), res.embed], components: rows });
                 } else if (action === 'game_heal') {
                     const res = handleHeal(guildId, member);
-                    if (res.content) return interaction.reply({ content: res.content, ephemeral: true });
+                    if (res.content) return interaction.reply({ content: res.content, flags: EPH });
                     await interaction.update({ embeds: [buildProfileEmbed(guildId, member), res.embed], components: rows });
                 } else if (action === 'game_daily') {
                     const res = claimDailyReward(guildId, member.id, member.user.username);
-                    if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+                    if (res.error) return interaction.reply({ content: res.error, flags: EPH });
                     await interaction.update({ embeds: [buildProfileEmbed(guildId, member), res.embed], components: rows });
                 } else if (action === 'game_upgrade_wp' || action === 'game_upgrade_ar') {
                     const res = handleUpgrade(guildId, member, action === 'game_upgrade_wp' ? 'wp' : 'ar');
-                    if (res.content) return interaction.reply({ content: res.content, ephemeral: true });
+                    if (res.content) return interaction.reply({ content: res.content, flags: EPH });
                     await interaction.update({ embeds: [buildProfileEmbed(guildId, member), res.embed], components: rows });
                 } else if (action === 'game_gacha') {
                     const res = handleGacha(guildId, member);
-                    if (res.content) return interaction.reply({ content: res.content, ephemeral: true });
+                    if (res.content) return interaction.reply({ content: res.content, flags: EPH });
                     await interaction.update({ embeds: [buildProfileEmbed(guildId, member), res.embed], components: rows });
                 } else if (action === 'game_quests') {
                     await interaction.update({
@@ -795,17 +774,14 @@ async function handleInteraction(interaction, client) {
                 } else if (action.startsWith('quest_claim_')) {
                     const questKey = action.replace('quest_claim_', '');
                     const res = claimQuestReward(guildId, member, questKey);
-                    if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+                    if (res.error) return interaction.reply({ content: res.error, flags: EPH });
                     const notice = new EmbedBuilder().setColor('#2ECC71').setDescription(res.message);
                     await interaction.update({
                         embeds: [buildQuestsEmbed(guildId, member), notice],
                         components: buildQuestsButtons(guildId, member)
                     });
                 } else if (action === 'game_tiers') {
-                    await interaction.reply({
-                        embeds: [buildMusicTiersEmbed(guildId, member)],
-                        ephemeral: true
-                    });
+                    await interaction.reply({ embeds: [buildMusicTiersEmbed(guildId, member)], flags: EPH });
                 } else if (action === 'game_bag') {
                     await interaction.update({
                         embeds: [buildBagEmbed(guildId, member)],
@@ -814,7 +790,7 @@ async function handleInteraction(interaction, client) {
                 } else if (action.startsWith('bag_use_')) {
                     const itemType = action.replace('bag_use_', '');
                     const res = handleUseBagItem(guildId, member, itemType);
-                    if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+                    if (res.error) return interaction.reply({ content: res.error, flags: EPH });
                     const notice = new EmbedBuilder().setColor('#2ECC71').setDescription(res.message);
                     await interaction.update({
                         embeds: [buildBagEmbed(guildId, member), notice],
@@ -832,7 +808,7 @@ async function handleInteraction(interaction, client) {
                     });
                 } else if (action.startsWith('shop_buy_')) {
                     const res = handleShopBuy(guildId, member, action);
-                    if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+                    if (res.error) return interaction.reply({ content: res.error, flags: EPH });
                     const notice = new EmbedBuilder().setColor('#2ECC71').setDescription(res.message);
                     await interaction.update({
                         embeds: [buildShopEmbed(guildId, member), notice],
@@ -844,7 +820,7 @@ async function handleInteraction(interaction, client) {
     } catch (err) {
         console.error('Lỗi xử lý interaction:', err.message);
         if (interaction.isRepliable() && !interaction.replied && !interaction.deferred) {
-            await interaction.reply({ content: '⚠️ Có lỗi tạm thời khi xử lý thao tác, vui lòng thử lại!', ephemeral: true }).catch(() => {});
+            await interaction.reply({ content: '⚠️ Có lỗi tạm thời khi xử lý thao tác, vui lòng thử lại!', flags: EPH }).catch(() => {});
         }
     }
 }

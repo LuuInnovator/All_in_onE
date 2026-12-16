@@ -19,6 +19,7 @@ const {
 } = require('./database');
 
 const queues = new Map();
+const YTDLP_CLIENT_ARGS = ['--extractor-args', 'youtube:player_client=android_vr,tv_embedded'];
 
 const AUDIO_FILTERS = {
     off: { label: '🎛️ EQ: Tắt', speed: 1.0, args: [] },
@@ -92,8 +93,7 @@ function getElapsedSeconds(queue) {
     if (!queue.startedAt) return baseOffset;
     const now = queue.isPaused && queue.pausedAt ? queue.pausedAt : Date.now();
     const wallElapsed = Math.max(0, (now - queue.startedAt - (queue.pausedDuration || 0)) / 1000);
-    const speed = queue.speedRate || 1.0;
-    return baseOffset + Math.floor(wallElapsed * speed);
+    return baseOffset + Math.floor(wallElapsed * (queue.speedRate || 1.0));
 }
 
 function buildTimelineBar(elapsedSec, totalSec) {
@@ -113,7 +113,8 @@ function fetchTracks(query) {
 
         const args = [
             searchArg,
-            '-f', 'bestaudio/best',
+            ...YTDLP_CLIENT_ARGS,
+            '-f', 'bestaudio[ext=webm]/bestaudio/best',
             '--dump-single-json',
             '--force-ipv4',
             '--geo-bypass',
@@ -150,7 +151,8 @@ function fetchTracks(query) {
                             duration: formatDuration(v.duration),
                             thumbnail: v.thumbnail || (v.thumbnails?.[0]?.url || ''),
                             streamUrl: null,
-                            streamUrlFetchedAt: 0
+                            streamUrlFetchedAt: 0,
+                            disableDirectUrl: false
                         }))
                         .filter(t => Boolean(t.url));
                     if (!tracks.length) return reject(new Error('Playlist trống'));
@@ -168,7 +170,8 @@ function fetchTracks(query) {
                     duration: formatDuration(parsed.duration),
                     thumbnail: parsed.thumbnail || '',
                     streamUrl: directUrl,
-                    streamUrlFetchedAt: directUrl ? Date.now() : 0
+                    streamUrlFetchedAt: directUrl ? Date.now() : 0,
+                    disableDirectUrl: false
                 }]);
             } catch (e) {
                 reject(e);
@@ -179,13 +182,15 @@ function fetchTracks(query) {
 
 function resolveStreamUrl(song) {
     return new Promise((resolve, reject) => {
-        if (song.streamUrl && Date.now() - (song.streamUrlFetchedAt || 0) < 4 * 3600 * 1000) {
+        if (song.disableDirectUrl) return reject(new Error('Direct URL disabled'));
+        if (song.streamUrl && Date.now() - (song.streamUrlFetchedAt || 0) < 3 * 3600 * 1000) {
             return resolve(song.streamUrl);
         }
 
         const ytdlp = spawn('yt-dlp', [
             song.url,
-            '-f', 'bestaudio/best',
+            ...YTDLP_CLIENT_ARGS,
+            '-f', 'bestaudio[ext=webm]/bestaudio/best',
             '--get-url',
             '--force-ipv4',
             '--geo-bypass',
@@ -268,9 +273,7 @@ function createMusicControlButtons(queue) {
 
 function createNowPlayingEmbed(song, queue) {
     if (!song) {
-        return new EmbedBuilder()
-            .setColor('#FF007F')
-            .setDescription('🎵 Không có bài hát nào đang phát.');
+        return new EmbedBuilder().setColor('#FF007F').setDescription('🎵 Không có bài hát nào đang phát.');
     }
 
     const elapsedSec = getElapsedSeconds(queue);
@@ -280,7 +283,7 @@ function createNowPlayingEmbed(song, queue) {
 
     const embed = new EmbedBuilder()
         .setColor('#FF007F')
-        .setAuthor({ name: `🎶 TRÌNH PHÁT NHẠC PRO v4.7 • ${statusText}` })
+        .setAuthor({ name: `🎶 TRÌNH PHÁT NHẠC PRO v4.8 • ${statusText}` })
         .setTitle(song.title)
         .setURL(song.url)
         .setDescription(`${timeline}`)
@@ -318,7 +321,13 @@ async function seekSong(guildId, targetSeconds) {
 
 async function enqueuePrebuiltSongs(guild, textChannel, voiceChannel, songList, member) {
     if (!songList.length) return;
-    const formatted = songList.map(s => ({ ...s, requesterId: member.id, streamUrl: null, streamUrlFetchedAt: 0 }));
+    const formatted = songList.map(s => ({
+        ...s,
+        requesterId: member.id,
+        streamUrl: null,
+        streamUrlFetchedAt: 0,
+        disableDirectUrl: false
+    }));
     let queue = queues.get(guild.id);
 
     if (!queue) {
@@ -452,9 +461,6 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
         const currentQueue = queues.get(guild.id);
         if (!currentQueue || currentQueue.isProcessing || currentQueue.isReloading) return;
         currentQueue.skipping = false;
-        if (currentQueue.songs[0]) {
-            currentQueue.songs[0].streamUrl = null;
-        }
         currentQueue.songs.shift();
         if (currentQueue.songs.length > 0) processQueue(guild.id, null);
         else cleanupQueue(guild.id);
@@ -481,7 +487,7 @@ async function playSong(guild, textChannel, voiceChannel, query, member) {
         tracks = rawTracks.map(t => ({ ...t, requesterId: member.id }));
     } catch (err) {
         console.error('Lỗi tìm nhạc:', err.message);
-        return textChannel.send('❌ Không tìm thấy bài hát hoặc lỗi `yt-dlp`. Hãy thử từ khóa khác!');
+        return textChannel.send('❌ Không tìm thấy bài hát hoặc YouTube tạm chặn kết nối. Hãy thử từ khóa khác!');
     }
 
     let queue = queues.get(guild.id);
@@ -535,7 +541,8 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
         }
 
         let ffmpegProcess;
-        if (streamUrl) {
+        const usedDirectUrl = Boolean(streamUrl);
+        if (usedDirectUrl) {
             const ffmpegArgs = [
                 '-reconnect', '1',
                 '-reconnect_streamed', '1',
@@ -555,7 +562,8 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
         } else {
             const ytProcess = spawn('yt-dlp', [
                 song.url,
-                '-f', 'bestaudio/best',
+                ...YTDLP_CLIENT_ARGS,
+                '-f', 'bestaudio[ext=webm]/bestaudio/best',
                 '-o', '-',
                 '--force-ipv4',
                 '--geo-bypass',
@@ -594,6 +602,14 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
             if (code !== 0 && code !== null && ffStderr.trim()) {
                 console.error(`ffmpeg thoát mã ${code}:`, ffStderr.trim());
                 song.streamUrl = null;
+                if (usedDirectUrl && ffStderr.includes('403')) {
+                    song.disableDirectUrl = true;
+                    const q = queues.get(guildId);
+                    if (q && q.songs[0] === song && !q.isProcessing) {
+                        q.isReloading = true;
+                        processQueue(guildId, getElapsedSeconds(q));
+                    }
+                }
             }
         });
 
@@ -611,7 +627,7 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
         queue.pausedAt = 0;
         queue.pausedDuration = 0;
         queue.speedRate = selectedFilter.speed || 1.0;
-        queue.seekOffsetSeconds = canSeek ? seekSec : 0;
+        queue.seekOffsetSeconds = usedDirectUrl && canSeek ? seekSec : 0;
         queue.startedAt = Date.now();
         queue.activeGeneration = thisGeneration;
         queue.isProcessing = false;

@@ -1,39 +1,44 @@
 const fs = require('fs');
 const path = require('path');
+const { MUSIC_TIERS, ACHIEVEMENTS } = require('./config/gameConfig');
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
-const DB_FILE = path.join(DATA_DIR, 'database.json');
-const TEMP_FILE = path.join(DATA_DIR, 'database.json.tmp');
+const DB_PATH = path.join(DATA_DIR, 'database.json');
 
-if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
-
-let db = { guilds: {}, approvedGuilds: [] };
-if (fs.existsSync(DB_FILE)) {
-    try {
-        const raw = fs.readFileSync(DB_FILE, 'utf8');
-        if (raw.trim()) db = JSON.parse(raw);
-    } catch (e) {
-        console.error('Lỗi đọc database, sao lưu file lỗi và khởi tạo mới:', e);
-        fs.copyFileSync(DB_FILE, `${DB_FILE}.bak_${Date.now()}`);
-    }
+if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
 }
 
-if (!db.guilds || typeof db.guilds !== 'object') db.guilds = {};
-if (!Array.isArray(db.approvedGuilds)) db.approvedGuilds = [];
+let db = { approvedGuilds: [], guilds: {} };
 
-function saveDB() {
+if (fs.existsSync(DB_PATH)) {
     try {
-        fs.writeFileSync(TEMP_FILE, JSON.stringify(db, null, 2), 'utf8');
-        fs.renameSync(TEMP_FILE, DB_FILE);
+        const parsed = JSON.parse(fs.readFileSync(DB_PATH, 'utf8'));
+        db.approvedGuilds = Array.isArray(parsed.approvedGuilds) ? parsed.approvedGuilds : [];
+        db.guilds = parsed.guilds && typeof parsed.guilds === 'object' ? parsed.guilds : {};
     } catch (err) {
-        console.error('Lỗi lưu database:', err);
+        console.error('Lỗi đọc database.json, khởi tạo lại:', err.message);
     }
 }
 
-setInterval(saveDB, 30000);
+let saveTimer = null;
+function saveDB() {
+    if (saveTimer) return;
+    saveTimer = setTimeout(() => {
+        saveTimer = null;
+        try {
+            const tmpPath = `${DB_PATH}.tmp`;
+            fs.writeFileSync(tmpPath, JSON.stringify(db, null, 2), 'utf8');
+            fs.renameSync(tmpPath, DB_PATH);
+        } catch (err) {
+            console.error('Lỗi lưu database.json:', err.message);
+        }
+    }, 300);
+}
 
 function getTodayKey() {
-    return new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
+    const now = new Date(Date.now() + 7 * 3600 * 1000);
+    return now.toISOString().slice(0, 10);
 }
 
 function isGuildApproved(guildId) {
@@ -44,38 +49,21 @@ function approveGuild(guildId) {
     if (!db.approvedGuilds.includes(guildId)) {
         db.approvedGuilds.push(guildId);
         saveDB();
-        return true;
     }
-    return false;
 }
 
 function revokeGuild(guildId) {
-    const idx = db.approvedGuilds.indexOf(guildId);
-    if (idx !== -1) {
-        db.approvedGuilds.splice(idx, 1);
-        saveDB();
-        return true;
-    }
-    return false;
+    db.approvedGuilds = db.approvedGuilds.filter(id => id !== guildId);
+    saveDB();
 }
 
 function getApprovedGuilds() {
     return [...db.approvedGuilds];
 }
 
-const MUSIC_TIERS = [
-    { minMinutes: 0, title: '🎧 Tân Binh Nhạc Số', color: '#FFD700', resourceBonus: 0, atkBonus: 0, critBonus: 0 },
-    { minMinutes: 15, title: '🎵 Người Yêu Giai Điệu', color: '#1ABC9C', resourceBonus: 0.10, atkBonus: 0.05, critBonus: 0.03 },
-    { minMinutes: 60, title: '🎸 Nghệ Sĩ Đường Phố', color: '#3498DB', resourceBonus: 0.20, atkBonus: 0.12, critBonus: 0.08 },
-    { minMinutes: 180, title: '🎹 Nhạc Công Bậc Thầy', color: '#9B59B6', resourceBonus: 0.35, atkBonus: 0.25, critBonus: 0.15 },
-    { minMinutes: 480, title: '🎼 Nhạc Trưởng Giao Hưởng', color: '#E67E22', resourceBonus: 0.50, atkBonus: 0.40, critBonus: 0.22 },
-    { minMinutes: 1200, title: '👑 Chí Tôn Nhạc Thần', color: '#FF0055', resourceBonus: 0.80, atkBonus: 0.65, critBonus: 0.30 },
-    { minMinutes: 3000, title: '🌌 Huyền Thoại Bất Diệt', color: '#D500F9', resourceBonus: 1.20, atkBonus: 1.00, critBonus: 0.40 }
-];
-
 function ensureGuild(guildId) {
     if (!db.guilds[guildId]) {
-        db.guilds[guildId] = { users: {}, bands: {}, settings: { prefix: '!' } };
+        db.guilds[guildId] = { users: {}, bands: {} };
     }
     if (!db.guilds[guildId].users) db.guilds[guildId].users = {};
     if (!db.guilds[guildId].bands) db.guilds[guildId].bands = {};
@@ -87,67 +75,60 @@ function getAllGuilds() {
 }
 
 function getMusicTierInfo(musicSeconds = 0) {
-    const minutes = Math.floor(musicSeconds / 60);
-    let currentIdx = 0;
+    const minutes = Math.floor((Number(musicSeconds) || 0) / 60);
+    let tierIndex = 0;
     for (let i = 0; i < MUSIC_TIERS.length; i++) {
-        if (minutes >= MUSIC_TIERS[i].minMinutes) {
-            currentIdx = i;
-        } else {
-            break;
-        }
+        if (minutes >= MUSIC_TIERS[i].minMinutes) tierIndex = i;
     }
-    const current = MUSIC_TIERS[currentIdx];
-    const next = MUSIC_TIERS[currentIdx + 1] || null;
-    return { minutes, current, next, tierIndex: currentIdx };
+    return {
+        minutes,
+        tierIndex,
+        current: MUSIC_TIERS[tierIndex],
+        next: MUSIC_TIERS[tierIndex + 1] || null
+    };
 }
 
 function getBandBonus(guildId, bandId) {
-    if (!bandId) return { bandName: null, bandLevel: 0, totalMinutes: 0, resourceBonus: 0, atkBonus: 0 };
-    const guildData = ensureGuild(guildId);
-    const band = guildData.bands[bandId];
-    if (!band) return { bandName: null, bandLevel: 0, totalMinutes: 0, resourceBonus: 0, atkBonus: 0 };
+    const empty = { bandId: null, bandName: null, bandLevel: 0, totalMinutes: 0, resourceBonus: 0, atkBonus: 0 };
+    if (!bandId) return empty;
+    const g = ensureGuild(guildId);
+    const band = g.bands[bandId];
+    if (!band) return empty;
 
-    let totalMinutes = typeof band.bonusMinutes === 'number' ? band.bonusMinutes : 0;
-    for (const memberId of band.members) {
-        const m = guildData.users[memberId];
-        if (m) totalMinutes += Math.floor((m.musicSeconds || 0) / 60);
-    }
+    const members = Array.isArray(band.members) ? band.members : [];
+    const memberMinutes = members.reduce((sum, mid) => {
+        const m = g.users[mid];
+        return sum + (m ? Math.floor((m.musicSeconds || 0) / 60) : 0);
+    }, 0);
+    const totalMinutes = memberMinutes + (band.bonusMinutes || 0);
+    const bandLevel = Math.min(10, 1 + Math.floor(totalMinutes / 120));
 
-    const bandLevel = Math.min(10, Math.floor(totalMinutes / 120) + 1);
     return {
+        bandId: band.id,
         bandName: band.name,
         bandLevel,
         totalMinutes,
         resourceBonus: Number(((bandLevel - 1) * 0.05).toFixed(2)),
-        atkBonus: Number(((bandLevel - 1) * 0.03).toFixed(2))
+        atkBonus: Number(((bandLevel - 1) * 0.04).toFixed(2))
     };
 }
 
-function getCombatStats(u, guildId = null) {
-    const { current } = getMusicTierInfo(u.musicSeconds);
-    const bandInfo = guildId ? getBandBonus(guildId, u.bandId) : { resourceBonus: 0, atkBonus: 0, bandName: null, bandLevel: 0 };
-
-    const baseAtk = u.atk + u.weaponLevel * 8;
+function getCombatStats(user, guildId) {
+    const { current } = getMusicTierInfo(user.musicSeconds);
+    const bandInfo = getBandBonus(guildId, user.bandId);
+    const baseAtk = (user.atk || 10) + ((user.weaponLevel || 1) - 1) * 6;
+    const baseDef = (user.def || 5) + ((user.armorLevel || 1) - 1) * 4;
     const totalAtk = Math.round(baseAtk * (1 + current.atkBonus + bandInfo.atkBonus));
-    const totalDef = u.def + u.armorLevel * 5;
-    const critChance = Math.min(0.85, 0.10 + current.critBonus);
-    const charmMult = Date.now() < u.boostUntil ? 2 : 1;
+    const critChance = Math.min(0.75, current.critBonus);
+    const charmMult = Date.now() < (user.boostUntil || 0) ? 2 : 1;
     const totalResourceMult = Number(((1 + current.resourceBonus + bandInfo.resourceBonus) * charmMult).toFixed(2));
-
-    return {
-        totalAtk,
-        totalDef,
-        critChance,
-        totalResourceMult,
-        tier: current,
-        bandInfo
-    };
+    return { totalAtk, totalDef: baseDef, critChance, totalResourceMult, tier: current, bandInfo };
 }
 
 function ensureDailyQuests(u) {
     const today = getTodayKey();
-    if (!u.quests || u.quests.date !== today) {
-        u.quests = {
+    if (!u.dailyQuests || u.dailyQuests.date !== today) {
+        u.dailyQuests = {
             date: today,
             listenMinutes: 0,
             hunts: 0,
@@ -155,36 +136,30 @@ function ensureDailyQuests(u) {
             claimed: { listen: false, hunt: false, gather: false }
         };
     }
-    if (!u.quests.claimed || typeof u.quests.claimed !== 'object') {
-        u.quests.claimed = { listen: false, hunt: false, gather: false };
+    if (!u.dailyQuests.claimed || typeof u.dailyQuests.claimed !== 'object') {
+        u.dailyQuests.claimed = { listen: false, hunt: false, gather: false };
     }
-    return u.quests;
+    return u.dailyQuests;
 }
 
 function trackQuestProgress(u, type, amount = 1) {
     const q = ensureDailyQuests(u);
-    if (type === 'listen') q.listenMinutes += amount;
-    else if (type === 'hunt') q.hunts += amount;
-    else if (type === 'gather') q.gather += amount;
+    if (type === 'listen') q.listenMinutes = (q.listenMinutes || 0) + amount;
+    else if (type === 'hunt') q.hunts = (q.hunts || 0) + amount;
+    else if (type === 'gather') q.gather = (q.gather || 0) + amount;
 }
 
-const GENERIC_NAMES = new Set(['Người chơi', 'Chiến binh']);
-
 function migrateUser(u, username, guildId) {
-    if (username && (!u.name || !GENERIC_NAMES.has(username))) {
-        u.name = username;
-    } else if (!u.name) {
-        u.name = 'Người chơi';
-    }
-
+    if (username) u.name = username;
+    if (!u.name) u.name = 'Người chơi';
     if (typeof u.level !== 'number') u.level = 1;
     if (typeof u.exp !== 'number') u.exp = 0;
-    if (typeof u.gold !== 'number') u.gold = 500;
-    if (typeof u.gem !== 'number') u.gem = 10;
-    if (typeof u.hp !== 'number') u.hp = 100;
     if (typeof u.maxHp !== 'number') u.maxHp = 100;
-    if (typeof u.atk !== 'number') u.atk = 15;
+    if (typeof u.hp !== 'number') u.hp = u.maxHp;
+    if (typeof u.atk !== 'number') u.atk = 10;
     if (typeof u.def !== 'number') u.def = 5;
+    if (typeof u.gold !== 'number') u.gold = 300;
+    if (typeof u.gem !== 'number') u.gem = 0;
     if (typeof u.weaponLevel !== 'number') u.weaponLevel = 1;
     if (typeof u.armorLevel !== 'number') u.armorLevel = 1;
     if (typeof u.rodLevel !== 'number') u.rodLevel = 1;
@@ -198,6 +173,7 @@ function migrateUser(u, username, guildId) {
     if (typeof u.boostUntil !== 'number') u.boostUntil = 0;
     if (typeof u.customTitle !== 'string') u.customTitle = '';
     if (!Array.isArray(u.playlist)) u.playlist = [];
+    if (!Array.isArray(u.claimedAchievements)) u.claimedAchievements = [];
 
     if (!u.bag || typeof u.bag !== 'object') {
         u.bag = { potion: 2, chest: 0, charm: 0, ticket: 0 };
@@ -212,7 +188,8 @@ function migrateUser(u, username, guildId) {
 
     if (u.bandId) {
         const g = ensureGuild(guildId);
-        if (!g.bands[u.bandId] || !g.bands[u.bandId].members.includes(u.id)) {
+        const band = g.bands[u.bandId];
+        if (!band || !Array.isArray(band.members) || !band.members.includes(u.id)) {
             u.bandId = null;
         }
     } else {
@@ -261,7 +238,7 @@ function getTopUsers(guildId, sortBy = 'level', limit = 10) {
     const users = Object.entries(guildData.users).map(([id, data]) => ({ id, ...data }));
     return users.sort((a, b) => {
         if (sortBy === 'music') return (b.musicSeconds || 0) - (a.musicSeconds || 0);
-        if (b[sortBy] !== a[sortBy]) return b[sortBy] - a[sortBy];
+        if (b[sortBy] !== a[sortBy]) return (b[sortBy] || 0) - (a[sortBy] || 0);
         return (b.musicSeconds || 0) - (a.musicSeconds || 0);
     }).slice(0, limit);
 }
@@ -279,6 +256,7 @@ module.exports = {
     getTopUsers,
     saveDB,
     MUSIC_TIERS,
+    ACHIEVEMENTS,
     getMusicTierInfo,
     getBandBonus,
     getCombatStats,
