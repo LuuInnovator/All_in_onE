@@ -20,9 +20,11 @@ const {
 
 const queues = new Map();
 
-// Dùng client tv,ios,mweb để tránh lỗi 403 Forbidden từ android_vr trên Termux
+const PRIMARY_EXTRACTOR_ARGS = 'youtube:player_client=mweb,web_safari,tv_embedded';
+const FALLBACK_EXTRACTOR_ARGS = 'youtube:player_client=web,mweb';
+
 const YTDLP_BASE_ARGS = [
-    '--extractor-args', 'youtube:player_client=tv,ios,mweb;player_skip=webpage,configs',
+    '--extractor-args', PRIMARY_EXTRACTOR_ARGS,
     '--format', 'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best',
     '--force-ipv4',
     '--geo-bypass',
@@ -137,17 +139,28 @@ function buildTimelineBar(elapsedSec, totalSec) {
     return `${bar} \`${formatDuration(clamped)} / ${formatDuration(totalSec)}\``;
 }
 
-function fetchTracks(query, customSearchPrefix = 'ytsearch1') {
+function runFetchTracksOnce(query, customSearchPrefix = 'ytsearch1', useFallback = false) {
     return new Promise((resolve, reject) => {
         const isUrl = /^https?:\/\//i.test(query);
         const isPlaylistUrl = isUrl && /[?&]list=/i.test(query) && !/[?&]v=/i.test(query);
         const searchArg = isUrl ? query : `${customSearchPrefix}:${query}`;
 
-        const args = [
-            searchArg,
-            ...YTDLP_BASE_ARGS,
-            '--dump-single-json'
-        ];
+        const args = useFallback
+            ? [
+                searchArg,
+                '--extractor-args', FALLBACK_EXTRACTOR_ARGS,
+                '--force-ipv4',
+                '--geo-bypass',
+                '--no-check-certificates',
+                '--no-warnings',
+                '--quiet',
+                '--dump-single-json'
+            ]
+            : [
+                searchArg,
+                ...YTDLP_BASE_ARGS,
+                '--dump-single-json'
+            ];
 
         if (isPlaylistUrl || customSearchPrefix !== 'ytsearch1') {
             args.push('--flat-playlist', '--playlist-end', '15');
@@ -213,6 +226,18 @@ function fetchTracks(query, customSearchPrefix = 'ytsearch1') {
             }
         });
     });
+}
+
+async function fetchTracks(query, customSearchPrefix = 'ytsearch1') {
+    try {
+        return await runFetchTracksOnce(query, customSearchPrefix, false);
+    } catch (err) {
+        const msg = String(err?.message || '');
+        if (msg.includes('No player URL available') || msg.includes('403') || msg.includes('Timeout')) {
+            return runFetchTracksOnce(query, customSearchPrefix, true);
+        }
+        throw err;
+    }
 }
 
 function createMusicControlButtons(queue) {
@@ -281,7 +306,7 @@ function createNowPlayingEmbed(song, queue) {
 
     const embed = new EmbedBuilder()
         .setColor('#FF007F')
-        .setAuthor({ name: `🎶 TRÌNH PHÁT NHẠC PRO v6.1 • ${statusText}` })
+        .setAuthor({ name: `🎶 TRÌNH PHÁT NHẠC PRO v6.2 • ${statusText}` })
         .setTitle((song.title || 'Bài hát').slice(0, 250))
         .setURL(song.url)
         .setDescription(`${timeline}`)
@@ -436,7 +461,6 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
         const finishedSong = currentQueue.songs[0];
         const playedDuration = getElapsedSeconds(currentQueue);
 
-        // Thử chuyển sang client dự phòng nếu YouTube ngắt kết nối sớm
         if (
             finishedSong &&
             !currentQueue.skipping &&
@@ -567,10 +591,9 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
 
         const selectedFilter = AUDIO_FILTERS[queue.filter] || AUDIO_FILTERS.off;
         const clientSelector = song.useFallbackClient
-            ? 'youtube:player_client=mweb,web_creator'
-            : 'youtube:player_client=tv,ios,mweb;player_skip=webpage,configs';
+            ? FALLBACK_EXTRACTOR_ARGS
+            : PRIMARY_EXTRACTOR_ARGS;
 
-        // Stream trực tiếp qua pipe của yt-dlp để giữ nguyên session/header chống 403
         const ytProcess = spawn('yt-dlp', [
             song.url,
             '--extractor-args', clientSelector,
