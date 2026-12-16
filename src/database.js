@@ -32,6 +32,10 @@ function saveDB() {
 
 setInterval(saveDB, 30000);
 
+function getTodayKey() {
+    return new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
 function isGuildApproved(guildId) {
     return db.approvedGuilds.includes(guildId);
 }
@@ -140,6 +144,30 @@ function getCombatStats(u, guildId = null) {
     };
 }
 
+function ensureDailyQuests(u) {
+    const today = getTodayKey();
+    if (!u.quests || u.quests.date !== today) {
+        u.quests = {
+            date: today,
+            listenMinutes: 0,
+            hunts: 0,
+            gather: 0,
+            claimed: { listen: false, hunt: false, gather: false }
+        };
+    }
+    if (!u.quests.claimed || typeof u.quests.claimed !== 'object') {
+        u.quests.claimed = { listen: false, hunt: false, gather: false };
+    }
+    return u.quests;
+}
+
+function trackQuestProgress(u, type, amount = 1) {
+    const q = ensureDailyQuests(u);
+    if (type === 'listen') q.listenMinutes += amount;
+    else if (type === 'hunt') q.hunts += amount;
+    else if (type === 'gather') q.gather += amount;
+}
+
 const GENERIC_NAMES = new Set(['Người chơi', 'Chiến binh']);
 
 function migrateUser(u, username, guildId) {
@@ -179,6 +207,8 @@ function migrateUser(u, username, guildId) {
         if (typeof u.bag.charm !== 'number') u.bag.charm = 0;
         if (typeof u.bag.ticket !== 'number') u.bag.ticket = 0;
     }
+
+    ensureDailyQuests(u);
 
     if (u.bandId) {
         const g = ensureGuild(guildId);
@@ -237,6 +267,7 @@ function getTopUsers(guildId, sortBy = 'level', limit = 10) {
 }
 
 module.exports = {
+    getTodayKey,
     isGuildApproved,
     approveGuild,
     revokeGuild,
@@ -250,5 +281,7 @@ module.exports = {
     MUSIC_TIERS,
     getMusicTierInfo,
     getBandBonus,
-    getCombatStats
+    getCombatStats,
+    ensureDailyQuests,
+    trackQuestProgress
 };

@@ -87,6 +87,32 @@ function donateBand(guildId, member, amount) {
     };
 }
 
+function kickBandMember(guildId, leaderMember, targetUserId) {
+    const guildData = ensureGuild(guildId);
+    const leader = getUser(guildId, leaderMember.id, leaderMember.user.username);
+    if (!leader.bandId || !guildData.bands[leader.bandId]) {
+        return { error: '⚠️ Bạn hiện chưa có Ban Nhạc nào!' };
+    }
+
+    const band = guildData.bands[leader.bandId];
+    if (band.leaderId !== leaderMember.id) {
+        return { error: '⛔ Chỉ **Trưởng Ban Nhạc** mới có quyền mời thành viên rời bang!' };
+    }
+    if (!targetUserId || targetUserId === leaderMember.id) {
+        return { error: '⚠️ Hãy chọn một thành viên hợp lệ trong Ban Nhạc của bạn!' };
+    }
+    if (!band.members.includes(targetUserId)) {
+        return { error: '❌ Người này không nằm trong Ban Nhạc của bạn!' };
+    }
+
+    band.members = band.members.filter(id => id !== targetUserId);
+    if (guildData.users[targetUserId]) {
+        guildData.users[targetUserId].bandId = null;
+    }
+    saveDB();
+    return { band, kickedUserId: targetUserId };
+}
+
 function leaveBand(guildId, member) {
     const guildData = ensureGuild(guildId);
     const u = getUser(guildId, member.id, member.user.username);
@@ -135,7 +161,7 @@ function buildBandEmbed(guildId, member) {
                 `• **Buff Cộng Hưởng Toàn Bang:** **+${Math.round(bonus.resourceBonus * 100)}% Vàng/EXP** | **+${Math.round(bonus.atkBonus * 100)}% Công Kích**\n\n` +
                 `**Danh sách thành viên (${band.members.length}/15):**\n${memberLines.join('\n')}`
             )
-            .setFooter({ text: 'Dùng /bang conghien <vàng> để góp vàng tăng cấp Ban Nhạc nhanh hơn!' });
+            .setFooter({ text: 'Dùng /bang conghien <vàng> để góp vàng | Trưởng ban dùng !bang kick @user để quản lý.' });
     }
 
     const allBands = Object.values(guildData.bands);
@@ -196,6 +222,7 @@ module.exports = {
     createBand,
     joinBand,
     donateBand,
+    kickBandMember,
     leaveBand,
     buildBandEmbed,
     buildBandButtons,

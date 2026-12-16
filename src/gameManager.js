@@ -6,7 +6,9 @@ const {
     saveDB,
     MUSIC_TIERS,
     getMusicTierInfo,
-    getCombatStats
+    getCombatStats,
+    ensureDailyQuests,
+    trackQuestProgress
 } = require('./database');
 
 const MONSTERS = [
@@ -24,6 +26,12 @@ const FISH_POOL = [
     { name: 'Cá Mập Sóng Âm', gold: 520, exp: 140, icon: '🦈' },
     { name: 'Thủy Long Huyền Thoại', gold: 1200, exp: 300, icon: '🐲' }
 ];
+
+const QUEST_CONFIG = {
+    listen: { title: '🎧 Thính Giả Chăm Chỉ', desc: 'Nghe nhạc trong kênh thoại 10 phút', target: 10, baseGold: 400, gem: 2, item: null },
+    hunt: { title: '⚔️ Thợ Săn Âm Quái', desc: 'Tiêu diệt quái vật 3 lần', target: 3, baseGold: 500, gem: 0, item: 'ticket' },
+    gather: { title: '⛏️ Lao Động Hăng Say', desc: 'Đào mỏ hoặc Câu cá 3 lần', target: 3, baseGold: 450, gem: 0, item: 'chest' }
+};
 
 function createProgressBar(current, max, length = 10) {
     const ratio = max > 0 ? Math.max(0, Math.min(1, current / max)) : 1;
@@ -154,7 +162,7 @@ function buildProfileEmbed(guildId, member) {
             { name: '🎒 Túi Đồ', value: `🧪\`${u.bag.potion}\` | 🧰\`${u.bag.chest}\` | 🎟️\`${u.bag.ticket}\``, inline: true },
             { name: '🔔 Nhắc Điểm Danh DM', value: u.dmRemind ? '`Đang Bật`' : '`Đang Tắt`', inline: true }
         )
-        .setFooter({ text: 'Bấm 🎒 Túi Đồ để mở rương & dùng vật phẩm, hoặc /nhacnho để bật/tắt nhắc DM!' });
+        .setFooter({ text: 'Bấm 📋 Nhiệm Vụ để nhận thưởng ngày, hoặc /nhacdao xem 7 Cảnh Giới!' });
 }
 
 function buildMusicTiersEmbed(guildId, member) {
@@ -192,11 +200,122 @@ function buildUserGameRows(userId) {
         new ButtonBuilder().setCustomId(`game_upgrade_wp:${userId}`).setLabel('🎸 Rèn Nhạc Khí').setStyle(ButtonStyle.Secondary),
         new ButtonBuilder().setCustomId(`game_upgrade_ar:${userId}`).setLabel('🛡️ Rèn Giáp').setStyle(ButtonStyle.Secondary),
         new ButtonBuilder().setCustomId(`game_gacha:${userId}`).setLabel('🎰 Vòng Quay').setStyle(ButtonStyle.Primary),
-        new ButtonBuilder().setCustomId(`game_bag:${userId}`).setLabel('🎒 Túi Đồ').setStyle(ButtonStyle.Primary),
-        new ButtonBuilder().setCustomId(`game_shop:${userId}`).setLabel('🏪 Cửa Hàng').setStyle(ButtonStyle.Success)
+        new ButtonBuilder().setCustomId(`game_quests:${userId}`).setLabel('📋 Nhiệm Vụ').setStyle(ButtonStyle.Success),
+        new ButtonBuilder().setCustomId(`game_bag:${userId}`).setLabel('🎒 Túi Đồ').setStyle(ButtonStyle.Primary)
     );
 
     return [row1, row2];
+}
+
+function buildQuestsEmbed(guildId, member) {
+    const u = getUser(guildId, member.id, member.user.username);
+    const q = ensureDailyQuests(u);
+    const { totalResourceMult } = getCombatStats(u, guildId);
+
+    const progressMap = {
+        listen: q.listenMinutes,
+        hunt: q.hunts,
+        gather: q.gather
+    };
+
+    const lines = Object.entries(QUEST_CONFIG).map(([key, cfg]) => {
+        const cur = Math.min(cfg.target, progressMap[key] || 0);
+        const isDone = cur >= cfg.target;
+        const isClaimed = Boolean(q.claimed[key]);
+        const statusIcon = isClaimed ? '✅' : isDone ? '🎁' : '⏳';
+        const goldReward = Math.round(cfg.baseGold * totalResourceMult);
+        const extraReward = cfg.gem
+            ? `**+${cfg.gem} 💎**`
+            : cfg.item === 'ticket'
+                ? '**+1 🎟️ Vé Quay**'
+                : '**+1 🧰 Rương Kho Báu**';
+
+        return (
+            `${statusIcon} **${cfg.title}** (\`${cur}/${cfg.target}\`)\n` +
+            `   └ ${cfg.desc} • Thưởng: **+${goldReward.toLocaleString()} 🪙** & ${extraReward}`
+        );
+    });
+
+    return new EmbedBuilder()
+        .setColor('#F39C12')
+        .setTitle(`📋 NHIỆM VỤ HẰNG NGÀY • ${q.date}`)
+        .setDescription(
+            `Hệ số thưởng hiện tại của bạn: **x${totalResourceMult}** *(Làm mới lúc 00:00 mỗi ngày)*\n\n` +
+            lines.join('\n\n')
+        );
+}
+
+function buildQuestsButtons(guildId, member) {
+    const u = getUser(guildId, member.id, member.user.username);
+    const q = ensureDailyQuests(u);
+
+    const canClaimListen = q.listenMinutes >= QUEST_CONFIG.listen.target && !q.claimed.listen;
+    const canClaimHunt = q.hunts >= QUEST_CONFIG.hunt.target && !q.claimed.hunt;
+    const canClaimGather = q.gather >= QUEST_CONFIG.gather.target && !q.claimed.gather;
+
+    const row1 = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId(`quest_claim_listen:${member.id}`)
+            .setLabel(q.claimed.listen ? '✅ Đã Nhận Nghe Nhạc' : '🎧 Nhận Nghe Nhạc')
+            .setStyle(canClaimListen ? ButtonStyle.Success : ButtonStyle.Secondary)
+            .setDisabled(!canClaimListen),
+        new ButtonBuilder()
+            .setCustomId(`quest_claim_hunt:${member.id}`)
+            .setLabel(q.claimed.hunt ? '✅ Đã Nhận Săn Quái' : '⚔️ Nhận Săn Quái')
+            .setStyle(canClaimHunt ? ButtonStyle.Success : ButtonStyle.Secondary)
+            .setDisabled(!canClaimHunt),
+        new ButtonBuilder()
+            .setCustomId(`quest_claim_gather:${member.id}`)
+            .setLabel(q.claimed.gather ? '✅ Đã Nhận Lao Động' : '⛏️ Nhận Lao Động')
+            .setStyle(canClaimGather ? ButtonStyle.Success : ButtonStyle.Secondary)
+            .setDisabled(!canClaimGather)
+    );
+
+    const row2 = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId(`game_shop:${member.id}`)
+            .setLabel('🏪 Cửa Hàng')
+            .setStyle(ButtonStyle.Primary),
+        new ButtonBuilder()
+            .setCustomId(`game_back:${member.id}`)
+            .setLabel('⬅️ Quay Lại Hồ Sơ')
+            .setStyle(ButtonStyle.Danger)
+    );
+
+    return [row1, row2];
+}
+
+function claimQuestReward(guildId, member, questKey) {
+    const cfg = QUEST_CONFIG[questKey];
+    if (!cfg) return { error: '❌ Nhiệm vụ không hợp lệ!' };
+
+    const u = getUser(guildId, member.id, member.user.username);
+    const q = ensureDailyQuests(u);
+    const currentVal = questKey === 'listen' ? q.listenMinutes : questKey === 'hunt' ? q.hunts : q.gather;
+
+    if (q.claimed[questKey]) return { error: '✅ Bạn đã nhận thưởng nhiệm vụ này hôm nay rồi!' };
+    if (currentVal < cfg.target) return { error: `⏳ Chưa hoàn thành tiến độ (\`${currentVal}/${cfg.target}\`)!` };
+
+    const { totalResourceMult } = getCombatStats(u, guildId);
+    const goldGain = Math.round(cfg.baseGold * totalResourceMult);
+
+    q.claimed[questKey] = true;
+    u.gold += goldGain;
+    if (cfg.gem) u.gem += cfg.gem;
+    if (cfg.item === 'ticket') u.bag.ticket += 1;
+    if (cfg.item === 'chest') u.bag.chest += 1;
+    addExp(guildId, member.id, member.user.username, 80);
+    saveDB();
+
+    const extraText = cfg.gem
+        ? `**+${cfg.gem} 💎 Đá Quý**`
+        : cfg.item === 'ticket'
+            ? '**+1 🎟️ Vé Quay May Mắn**'
+            : '**+1 🧰 Rương Kho Báu**';
+
+    return {
+        message: `🎉 Hoàn thành **${cfg.title}**! Nhận **+${goldGain.toLocaleString()} 🪙**, ${extraText} và **+80 EXP**!`
+    };
 }
 
 function buildBagEmbed(guildId, member) {
@@ -235,6 +354,10 @@ function buildBagButtons(guildId, member) {
             .setDisabled(u.bag.charm <= 0)
     );
     const row2 = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId(`game_shop:${member.id}`)
+            .setLabel('🏪 Cửa Hàng')
+            .setStyle(ButtonStyle.Success),
         new ButtonBuilder()
             .setCustomId(`game_tiers:${member.id}`)
             .setLabel('🎵 Mốc Nhạc Đạo')
@@ -280,6 +403,32 @@ function handleUseBagItem(guildId, member, itemType) {
     }
 
     return { error: '❌ Vật phẩm không hợp lệ!' };
+}
+
+function handleHeal(guildId, member) {
+    const u = getUser(guildId, member.id, member.user.username);
+    if (u.hp >= u.maxHp) return { content: '❤️ Máu của bạn đã đầy rồi!' };
+
+    if (u.bag.potion > 0) {
+        u.bag.potion -= 1;
+        u.hp = u.maxHp;
+        saveDB();
+        return {
+            embed: new EmbedBuilder()
+                .setColor('#2ECC71')
+                .setDescription(`🧪 Đã dùng **1 Bình Máu Đại** (Còn \`${u.bag.potion}\` bình) — Hồi đầy **${u.maxHp}/${u.maxHp} HP**!`)
+        };
+    }
+
+    if (u.gold < 50) return { content: '❌ Cần **50 🪙** hoặc **1 🧪 Bình Máu** để hồi máu!' };
+    u.gold -= 50;
+    u.hp = u.maxHp;
+    saveDB();
+    return {
+        embed: new EmbedBuilder()
+            .setColor('#2ECC71')
+            .setDescription(`💊 Đã chi **50 🪙** trị thương — Hồi đầy **${u.maxHp}/${u.maxHp} HP**!`)
+    };
 }
 
 function buildShopEmbed(guildId, member) {
@@ -354,6 +503,7 @@ function handleHunt(guildId, member) {
     const chestDrop = Math.random() < 0.12 ? 1 : 0;
     u.gem += gemDrop;
     u.bag.chest += chestDrop;
+    trackQuestProgress(u, 'hunt', 1);
 
     const { leveledUp, actualExp } = addExp(guildId, member.id, member.user.username, monster.exp);
     saveDB();
@@ -398,6 +548,7 @@ function handleMine(guildId, member) {
     const goldGain = Math.round(found.gold * totalResourceMult);
     u.gold += goldGain;
     u.gem += found.gem;
+    trackQuestProgress(u, 'gather', 1);
     const { actualExp } = addExp(guildId, member.id, member.user.username, found.exp);
     saveDB();
 
@@ -429,6 +580,7 @@ function handleFish(guildId, member) {
     const { totalResourceMult } = getCombatStats(u, guildId);
     const goldGain = Math.round(caught.gold * totalResourceMult);
     u.gold += goldGain;
+    trackQuestProgress(u, 'gather', 1);
     const { actualExp } = addExp(guildId, member.id, member.user.username, caught.exp);
     saveDB();
 
@@ -622,9 +774,13 @@ module.exports = {
     buildProfileEmbed,
     buildMusicTiersEmbed,
     buildUserGameRows,
+    buildQuestsEmbed,
+    buildQuestsButtons,
+    claimQuestReward,
     buildBagEmbed,
     buildBagButtons,
     handleUseBagItem,
+    handleHeal,
     buildShopEmbed,
     buildShopButtons,
     handleHunt,

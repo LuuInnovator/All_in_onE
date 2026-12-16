@@ -1,5 +1,5 @@
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
-const { getUser, addExp, getCombatStats, saveDB } = require('./database');
+const { ensureGuild, getUser, addExp, getCombatStats, saveDB } = require('./database');
 
 const activeBosses = new Map();
 const attackCooldowns = new Map();
@@ -21,10 +21,24 @@ function spawnBoss(guildId) {
         return boss;
     }
 
+    const guildData = ensureGuild(guildId);
+    const activePlayers = Object.values(guildData.users || {}).filter(u => (u.level || 1) >= 2).length;
+    const scaleBonus = Math.min(20, Math.max(0, activePlayers - 1));
+
     const template = BOSS_POOL[Math.floor(Math.random() * BOSS_POOL.length)];
+    const scaledHp = template.hp + scaleBonus * 400;
+    const scaledGold = template.goldReward + scaleBonus * 250;
+    const scaledGem = template.gemReward + Math.floor(scaleBonus / 2);
+    const scaledExp = template.expReward + scaleBonus * 60;
+
     boss = {
-        ...template,
-        maxHp: template.hp,
+        name: template.name,
+        icon: template.icon,
+        hp: scaledHp,
+        maxHp: scaledHp,
+        goldReward: scaledGold,
+        gemReward: scaledGem,
+        expReward: scaledExp,
         contributors: {},
         spawnedAt: Date.now(),
         expiresAt: Date.now() + BOSS_DURATION_MS
@@ -75,8 +89,14 @@ function attackBoss(guildId, member) {
         return { error: '⚠️ Boss đã biến mất hoặc chưa xuất hiện! Hãy gõ `/boss` hoặc `!boss` để triệu hồi Boss mới.' };
     }
 
-    const cdKey = `${guildId}:${member.id}`;
     const now = Date.now();
+    if (attackCooldowns.size > 200) {
+        for (const [k, ts] of attackCooldowns.entries()) {
+            if (now - ts > 10000) attackCooldowns.delete(k);
+        }
+    }
+
+    const cdKey = `${guildId}:${member.id}`;
     const lastHit = attackCooldowns.get(cdKey) || 0;
     if (now - lastHit < 4000) {
         const wait = Math.ceil((4000 - (now - lastHit)) / 1000);

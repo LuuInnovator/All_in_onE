@@ -15,7 +15,7 @@ const {
     playSong,
     enqueuePrebuiltSongs,
     getQueue,
-    killProcesses,
+    skipSong,
     cleanupQueue,
     cleanupAllQueues,
     processQueue,
@@ -31,7 +31,6 @@ const {
     getApprovedGuilds,
     getAllGuilds,
     getUser,
-    addExp,
     saveDB
 } = require('./database');
 
@@ -41,9 +40,13 @@ const {
     buildProfileEmbed,
     buildMusicTiersEmbed,
     buildUserGameRows,
+    buildQuestsEmbed,
+    buildQuestsButtons,
+    claimQuestReward,
     buildBagEmbed,
     buildBagButtons,
     handleUseBagItem,
+    handleHeal,
     buildShopEmbed,
     buildShopButtons,
     handleHunt,
@@ -60,6 +63,7 @@ const {
     createBand,
     joinBand,
     donateBand,
+    kickBandMember,
     leaveBand,
     buildBandEmbed,
     buildBandButtons,
@@ -108,6 +112,26 @@ const slashCommands = [
         .setDescription('🎶 Phát nhạc hoặc Playlist từ YouTube (tên bài hát hoặc link)')
         .addStringOption(opt => opt.setName('bai_hat').setDescription('Tên bài hát hoặc URL').setRequired(true)),
     new SlashCommandBuilder()
+        .setName('nowplaying')
+        .setDescription('💿 Xem thông tin bài hát đang phát kèm thanh tiến trình'),
+    new SlashCommandBuilder()
+        .setName('volume')
+        .setDescription('🔊 Điều chỉnh âm lượng phát nhạc (10% - 200%)')
+        .addIntegerOption(opt => opt.setName('muc').setDescription('Mức âm lượng %').setRequired(true).setMinValue(10).setMaxValue(200)),
+    new SlashCommandBuilder()
+        .setName('loop')
+        .setDescription('🔁 Chuyển chế độ lặp lại bài hát hoặc toàn bộ hàng đợi')
+        .addStringOption(opt =>
+            opt.setName('che_do')
+                .setDescription('Chọn chế độ lặp')
+                .setRequired(true)
+                .addChoices(
+                    { name: 'Tắt lặp', value: 'off' },
+                    { name: 'Lặp 1 bài hiện tại', value: 'song' },
+                    { name: 'Lặp toàn bộ hàng đợi', value: 'queue' }
+                )
+        ),
+    new SlashCommandBuilder()
         .setName('skip')
         .setDescription('⏭️ Bỏ qua bài hát đang phát hiện tại'),
     new SlashCommandBuilder()
@@ -127,6 +151,9 @@ const slashCommands = [
         .setName('rpg')
         .setDescription('⚔️ Mở hồ sơ Tu Luyện Âm Luật, săn quái, câu cá & cửa hàng'),
     new SlashCommandBuilder()
+        .setName('nhiemvu')
+        .setDescription('📋 Xem tiến độ và nhận thưởng Nhiệm Vụ Hằng Ngày'),
+    new SlashCommandBuilder()
         .setName('tui')
         .setDescription('🎒 Mở Túi Đồ & Kho Báu để sử dụng vật phẩm'),
     new SlashCommandBuilder()
@@ -140,17 +167,19 @@ const slashCommands = [
         .setDescription('🎸 Quản lý Ban Nhạc / Bang Hội cộng hưởng thời gian nghe nhạc')
         .addStringOption(opt =>
             opt.setName('hanh_dong')
-                .setDescription('Xem thông tin, tạo bang, gia nhập, cống hiến hoặc rời bang')
+                .setDescription('Chọn hành động Ban Nhạc')
                 .setRequired(false)
                 .addChoices(
                     { name: 'Xem thông tin / Danh sách', value: 'xem' },
                     { name: 'Tạo Ban Nhạc mới (1,000 Vàng)', value: 'tao' },
                     { name: 'Gia nhập Ban Nhạc theo Tên hoặc ID', value: 'vao' },
                     { name: 'Cống hiến Vàng tăng cấp Bang', value: 'conghien' },
+                    { name: 'Mời thành viên rời bang (Trưởng Ban)', value: 'kick' },
                     { name: 'Rời Ban Nhạc hiện tại', value: 'roi' }
                 )
         )
-        .addStringOption(opt => opt.setName('tham_so').setDescription('Tên Ban Nhạc, ID hoặc số Vàng cống hiến').setRequired(false)),
+        .addStringOption(opt => opt.setName('tham_so').setDescription('Tên Ban Nhạc, ID hoặc số Vàng cống hiến').setRequired(false))
+        .addUserOption(opt => opt.setName('thanh_vien').setDescription('Chọn thành viên (dùng khi kick)').setRequired(false)),
     new SlashCommandBuilder()
         .setName('dautruong')
         .setDescription('🏟️ Gửi thư khiêu chiến RPG 1v1 cược vàng với người chơi khác')
@@ -201,7 +230,7 @@ const slashCommands = [
         .setDescription('🏆 Xem bảng xếp hạng cao thủ của máy chủ'),
     new SlashCommandBuilder()
         .setName('help')
-        .setDescription('📖 Xem hướng dẫn toàn bộ tính năng Âm nhạc & Cày cuốc v4.4')
+        .setDescription('📖 Xem hướng dẫn toàn bộ tính năng Âm nhạc & Cày cuốc v4.5')
 ].map(cmd => cmd.toJSON());
 
 // --- Hệ thống tự động nhắn tin riêng nhắc điểm danh (Chỉ gửi cho thành viên còn trong server) ---
@@ -216,7 +245,7 @@ async function checkAndSendDailyReminders() {
         const guild = client.guilds.cache.get(guildId);
         if (!guild || !guildData.users) continue;
 
-        for (const [userId, rawUser] of Object.entries(guildData.users)) {
+        for (const [userId] of Object.entries(guildData.users)) {
             const u = getUser(guildId, userId);
             if (!u.dmRemind) continue;
 
@@ -293,7 +322,7 @@ client.once('clientReady', async () => {
     const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
     try {
         await rest.put(Routes.applicationCommands(process.env.CLIENT_ID), { body: slashCommands });
-        console.log('🚀 Đã đồng bộ Slash Commands v4.4 toàn cầu thành công!');
+        console.log('🚀 Đã đồng bộ Slash Commands v4.5 toàn cầu thành công!');
     } catch (err) {
         console.error('Lỗi đăng ký Slash Commands:', err);
     }
@@ -514,24 +543,25 @@ function createPvpChallenge(guildId, challenger, opponent, bet) {
 function buildHelpEmbed() {
     return new EmbedBuilder()
         .setColor('#5865F2')
-        .setTitle('✨ HƯỚNG DẪN BOT ÂM NHẠC & TU LUYỆN ÂM LUẬT v4.4')
+        .setTitle('✨ HƯỚNG DẪN BOT ÂM NHẠC & TU LUYỆN ÂM LUẬT v4.5')
         .setDescription('Hỗ trợ đầy đủ **Slash Command (`/`)** và **Lệnh nhanh (`!`)** trên các máy chủ được cấp phép!')
         .addFields(
             {
                 name: '🎶 Âm Nhạc Pro & Playlist Cá Nhân',
                 value:
-                    '• `/play <tên/link/playlist>` (`!p`): Phát nhạc hoặc Playlist YouTube, chỉnh EQ (**Bassboost / Nightcore / Slowed / 8D**), Âm lượng, Trộn bài.\n' +
-                    '• `/skip` (`!skip`) | `/stop` (`!stop`) | `/queue` (`!q`) | `/xoa <số>` (`!xoa`).\n' +
-                    '• `/playlist` (`!pl`): Xem và phát lại danh sách bài hát yêu thích đã lưu.'
+                    '• `/play <tên/link/playlist>` (`!p`): Phát nhạc hoặc Playlist YouTube, chỉnh EQ (**Bassboost / Nightcore / Slowed / 8D**).\n' +
+                    '• `/nowplaying` (`!np`) | `/volume <10-200>` (`!vol`) | `/loop` (`!loop`).\n' +
+                    '• `/skip` (`!skip`) | `/stop` (`!stop`) | `/queue` (`!q`) | `/xoa <số>` (`!xoa`) | `/playlist` (`!pl`).'
             },
             {
-                name: '⚔️ Tu Luyện Âm Luật, Túi Đồ & Ban Nhạc',
+                name: '⚔️ Tu Luyện Âm Luật, Nhiệm Vụ & Ban Nhạc',
                 value:
                     '• `/rpg` (`!rpg`): Săn quái, Đào mỏ, Câu cá, Rèn Nhạc Khí/Giáp, Cửa hàng.\n' +
+                    '• `/nhiemvu` (`!nv`): Xem và nhận thưởng 3 Nhiệm Vụ Hằng Ngày.\n' +
                     '• `/tui` (`!tui`): Mở Túi Đồ dùng Bình Máu, Rương Kho Báu, Bùa x2 & Vé Quay.\n' +
                     '• `/nhacdao` (`!nhacdao`): Xem 7 Cảnh Giới Âm Nhạc & Boost chỉ số.\n' +
-                    '• `/bang` (`!bang`): Tạo, gia nhập, cống hiến vàng (`!bang conghien <vàng>`) hoặc rời Ban Nhạc.\n' +
-                    '• `/boss` (`!boss`): Triệu hồi Boss Thế Giới (kèm thưởng Đòn Kết Liễu).'
+                    '• `/bang` (`!bang`): Tạo, gia nhập, cống hiến vàng (`!bang conghien <vàng>`), kick thành viên (`!bang kick @user`) hoặc rời bang.\n' +
+                    '• `/boss` (`!boss`): Triệu hồi Boss Thế Giới (HP tự cân chỉnh theo server).'
             },
             {
                 name: '🏟️ Đấu Trường PvP, Chuyển Vàng & Mini-Game',
@@ -631,15 +661,42 @@ client.on('interactionCreate', async interaction => {
             const query = interaction.options.getString('bai_hat');
             await interaction.reply(`🔍 Đang tìm kiếm: **${query}**...`);
             await playSong(interaction.guild, interaction.channel, voiceChannel, query, interaction.member);
+        } else if (commandName === 'nowplaying') {
+            const queue = getQueue(interaction.guild.id);
+            if (!queue || !queue.songs.length) {
+                return interaction.reply({ content: '❌ Hiện không có bài hát nào đang phát!', ephemeral: true });
+            }
+            await interaction.reply({
+                embeds: [createNowPlayingEmbed(queue.songs[0], queue)],
+                components: createMusicControlButtons(queue)
+            });
+        } else if (commandName === 'volume') {
+            const queue = getQueue(interaction.guild.id);
+            if (!queue) return interaction.reply({ content: '❌ Hiện không có bài hát nào đang phát!', ephemeral: true });
+            if (!interaction.member.voice.channel || interaction.member.voice.channel.id !== queue.voiceChannel.id) {
+                return interaction.reply({ content: '🔊 Bạn phải ở cùng kênh thoại với bot!', ephemeral: true });
+            }
+            const pct = interaction.options.getInteger('muc');
+            queue.volume = Number((pct / 100).toFixed(2));
+            if (queue.currentResource?.volume) queue.currentResource.volume.setVolume(queue.volume);
+            await interaction.reply(`🔊 Đã chỉnh âm lượng thành **${pct}%**!`);
+        } else if (commandName === 'loop') {
+            const queue = getQueue(interaction.guild.id);
+            if (!queue) return interaction.reply({ content: '❌ Hiện không có bài hát nào đang phát!', ephemeral: true });
+            if (!interaction.member.voice.channel || interaction.member.voice.channel.id !== queue.voiceChannel.id) {
+                return interaction.reply({ content: '🔊 Bạn phải ở cùng kênh thoại với bot!', ephemeral: true });
+            }
+            queue.loop = interaction.options.getString('che_do');
+            const labelMap = { off: 'Tắt lặp', song: 'Lặp 1 bài hiện tại', queue: 'Lặp toàn bộ hàng đợi' };
+            await interaction.reply(`🔁 Đã chuyển chế độ lặp sang: **${labelMap[queue.loop]}**!`);
         } else if (commandName === 'skip') {
             const queue = getQueue(interaction.guild.id);
             if (!queue) return interaction.reply({ content: '❌ Hiện không có bài hát nào đang phát!', ephemeral: true });
             if (!interaction.member.voice.channel || interaction.member.voice.channel.id !== queue.voiceChannel.id) {
                 return interaction.reply({ content: '🔊 Bạn phải ở cùng kênh thoại với bot!', ephemeral: true });
             }
-            queue.skipping = true;
-            killProcesses(queue);
-            queue.player.stop();
+            const res = skipSong(interaction.guild.id);
+            if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
             await interaction.reply('⏭️ Đã bỏ qua bài hát hiện tại!');
         } else if (commandName === 'stop') {
             const queue = getQueue(interaction.guild.id);
@@ -670,6 +727,11 @@ client.on('interactionCreate', async interaction => {
                 embeds: [buildProfileEmbed(interaction.guild.id, interaction.member)],
                 components: buildUserGameRows(interaction.member.id)
             });
+        } else if (commandName === 'nhiemvu') {
+            await interaction.reply({
+                embeds: [buildQuestsEmbed(interaction.guild.id, interaction.member)],
+                components: buildQuestsButtons(interaction.guild.id, interaction.member)
+            });
         } else if (commandName === 'tui') {
             await interaction.reply({
                 embeds: [buildBagEmbed(interaction.guild.id, interaction.member)],
@@ -692,6 +754,7 @@ client.on('interactionCreate', async interaction => {
         } else if (commandName === 'bang') {
             const action = interaction.options.getString('hanh_dong') || 'xem';
             const param = interaction.options.getString('tham_so') || '';
+            const targetUser = interaction.options.getUser('thanh_vien');
 
             if (action === 'tao') {
                 const res = createBand(interaction.guild.id, interaction.member, param);
@@ -717,6 +780,16 @@ client.on('interactionCreate', async interaction => {
                 if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
                 return interaction.reply({
                     content: `💎 <@${interaction.member.id}> đã cống hiến **${amount.toLocaleString()} 🪙** giúp Ban Nhạc **${res.band.name}** tăng thêm **+${res.gainedMinutes} phút cộng hưởng** (Hiện đạt **Lv.${res.bonus.bandLevel}**)!`,
+                    embeds: [buildBandEmbed(interaction.guild.id, interaction.member)],
+                    components: buildBandButtons(interaction.guild.id, interaction.member)
+                });
+            }
+            if (action === 'kick') {
+                if (!targetUser) return interaction.reply({ content: '⚠️ Hãy chọn thành viên muốn mời rời bang ở mục `thanh_vien`!', ephemeral: true });
+                const res = kickBandMember(interaction.guild.id, interaction.member, targetUser.id);
+                if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+                return interaction.reply({
+                    content: `👢 Trưởng bang đã mời <@${res.kickedUserId}> rời khỏi Ban Nhạc **${res.band.name}**.`,
                     embeds: [buildBandEmbed(interaction.guild.id, interaction.member)],
                     components: buildBandButtons(interaction.guild.id, interaction.member)
                 });
@@ -791,6 +864,7 @@ client.on('interactionCreate', async interaction => {
                 u.playlist.push({
                     title: currentSong.title,
                     url: currentSong.url,
+                    durationSeconds: currentSong.durationSeconds || 0,
                     duration: currentSong.duration,
                     thumbnail: currentSong.thumbnail || ''
                 });
@@ -820,9 +894,8 @@ client.on('interactionCreate', async interaction => {
                     components: createMusicControlButtons(queue)
                 });
             } else if (id === 'music_skip') {
-                queue.skipping = true;
-                killProcesses(queue);
-                queue.player.stop();
+                const res = skipSong(interaction.guild.id);
+                if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
                 await interaction.reply({ content: '⏭️ Đã bỏ qua bài hát hiện tại!', ephemeral: true });
             } else if (id === 'music_loop') {
                 queue.loop = queue.loop === 'off' ? 'song' : queue.loop === 'song' ? 'queue' : 'off';
@@ -974,12 +1047,21 @@ client.on('interactionCreate', async interaction => {
             }
 
             pvpGames.delete(matchId);
-            const m1 = match.moves[match.p1];
-            const m2 = match.moves[match.p2];
-            const labels = { keo: '✌️ Kéo', bua: '✊ Búa', bao: '🖐️ Bao' };
 
             const u1 = getUser(match.guildId, match.p1, match.p1Name);
             const u2 = getUser(match.guildId, match.p2, match.p2Name);
+
+            if (u1.gold < match.bet || u2.gold < match.bet) {
+                return interaction.update({
+                    content: '⚠️ Trận đấu bị hủy vì một trong hai người chơi không còn đủ số vàng cược!',
+                    embeds: [],
+                    components: []
+                });
+            }
+
+            const m1 = match.moves[match.p1];
+            const m2 = match.moves[match.p2];
+            const labels = { keo: '✌️ Kéo', bua: '✊ Búa', bao: '🖐️ Bao' };
 
             let resultText = '';
             if (m1 === m2) {
@@ -1010,7 +1092,7 @@ client.on('interactionCreate', async interaction => {
             await interaction.update({ embeds: [resEmbed], components: [] });
         }
 
-        if (id.startsWith('game_') || id.startsWith('shop_') || id.startsWith('bag_')) {
+        if (id.startsWith('game_') || id.startsWith('shop_') || id.startsWith('bag_') || id.startsWith('quest_')) {
             const [action, ownerId] = id.split(':');
             if (ownerId && interaction.user.id !== ownerId) {
                 return interaction.reply({
@@ -1036,19 +1118,9 @@ client.on('interactionCreate', async interaction => {
                 if (res.content) return interaction.reply({ content: res.content, ephemeral: true });
                 await interaction.update({ embeds: [buildProfileEmbed(guildId, member), res.embed], components: rows });
             } else if (action === 'game_heal') {
-                const u = getUser(guildId, member.id, member.user.username);
-                if (u.hp >= u.maxHp) return interaction.reply({ content: '❤️ Máu của bạn đã đầy rồi!', ephemeral: true });
-                if (u.bag.potion > 0) {
-                    u.bag.potion -= 1;
-                    u.hp = u.maxHp;
-                    saveDB();
-                    return interaction.update({ embeds: [buildProfileEmbed(guildId, member)], components: rows });
-                }
-                if (u.gold < 50) return interaction.reply({ content: '❌ Cần **50 🪙** để hồi máu!', ephemeral: true });
-                u.gold -= 50;
-                u.hp = u.maxHp;
-                saveDB();
-                await interaction.update({ embeds: [buildProfileEmbed(guildId, member)], components: rows });
+                const res = handleHeal(guildId, member);
+                if (res.content) return interaction.reply({ content: res.content, ephemeral: true });
+                await interaction.update({ embeds: [buildProfileEmbed(guildId, member), res.embed], components: rows });
             } else if (action === 'game_daily') {
                 const res = claimDailyReward(guildId, member.id, member.user.username);
                 if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
@@ -1061,6 +1133,20 @@ client.on('interactionCreate', async interaction => {
                 const res = handleGacha(guildId, member);
                 if (res.content) return interaction.reply({ content: res.content, ephemeral: true });
                 await interaction.update({ embeds: [buildProfileEmbed(guildId, member), res.embed], components: rows });
+            } else if (action === 'game_quests') {
+                await interaction.update({
+                    embeds: [buildQuestsEmbed(guildId, member)],
+                    components: buildQuestsButtons(guildId, member)
+                });
+            } else if (action.startsWith('quest_claim_')) {
+                const questKey = action.replace('quest_claim_', '');
+                const res = claimQuestReward(guildId, member, questKey);
+                if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+                const notice = new EmbedBuilder().setColor('#2ECC71').setDescription(res.message);
+                await interaction.update({
+                    embeds: [buildQuestsEmbed(guildId, member), notice],
+                    components: buildQuestsButtons(guildId, member)
+                });
             } else if (action === 'game_tiers') {
                 await interaction.reply({
                     embeds: [buildMusicTiersEmbed(guildId, member)],
@@ -1110,6 +1196,7 @@ client.on('interactionCreate', async interaction => {
                     const winGem = Math.floor(Math.random() * 4);
                     u.gold += winGold;
                     u.gem += winGem;
+                    const { addExp } = require('./database');
                     addExp(guildId, member.id, member.user.username, 120);
                     msg = `🧰 Mở Rương Kho Báu nhận được: **+${winGold.toLocaleString()} 🪙**, **+${winGem} 💎** và **+120 EXP**!`;
                 } else if (action === 'shop_buy_rod') {
@@ -1187,15 +1274,47 @@ client.on('messageCreate', async message => {
         const query = args.join(' ');
         if (!query) return message.reply('⚠️ Hãy nhập tên bài hát hoặc link YouTube! Ví dụ: `!p Lạc Trôi`');
         await playSong(message.guild, message.channel, voiceChannel, query, message.member);
+    } else if (cmd === 'np' || cmd === 'nowplaying') {
+        const queue = getQueue(message.guild.id);
+        if (!queue || !queue.songs.length) return message.reply('❌ Hiện không có bài hát nào đang phát!');
+        await message.reply({
+            embeds: [createNowPlayingEmbed(queue.songs[0], queue)],
+            components: createMusicControlButtons(queue)
+        });
+    } else if (cmd === 'vol' || cmd === 'volume') {
+        const queue = getQueue(message.guild.id);
+        if (!queue) return message.reply('❌ Hiện không có bài hát nào đang phát!');
+        if (!message.member.voice.channel || message.member.voice.channel.id !== queue.voiceChannel.id) {
+            return message.reply('🔊 Bạn phải ở cùng kênh thoại với bot!');
+        }
+        const pct = parseInt(args[0], 10);
+        if (isNaN(pct) || pct < 10 || pct > 200) {
+            return message.reply('⚠️ Nhập mức âm lượng từ `10` đến `200`! Ví dụ: `!vol 120`');
+        }
+        queue.volume = Number((pct / 100).toFixed(2));
+        if (queue.currentResource?.volume) queue.currentResource.volume.setVolume(queue.volume);
+        await message.reply(`🔊 Đã chỉnh âm lượng thành **${pct}%**!`);
+    } else if (cmd === 'loop') {
+        const queue = getQueue(message.guild.id);
+        if (!queue) return message.reply('❌ Hiện không có bài hát nào đang phát!');
+        if (!message.member.voice.channel || message.member.voice.channel.id !== queue.voiceChannel.id) {
+            return message.reply('🔊 Bạn phải ở cùng kênh thoại với bot!');
+        }
+        const mode = args[0]?.toLowerCase();
+        if (!['off', 'song', 'queue'].includes(mode)) {
+            return message.reply('⚠️ Chọn chế độ lặp: `!loop off`, `!loop song` hoặc `!loop queue`');
+        }
+        queue.loop = mode;
+        const labelMap = { off: 'Tắt lặp', song: 'Lặp 1 bài hiện tại', queue: 'Lặp toàn bộ hàng đợi' };
+        await message.reply(`🔁 Đã chuyển chế độ lặp sang: **${labelMap[mode]}**!`);
     } else if (cmd === 'skip' || cmd === 'next') {
         const queue = getQueue(message.guild.id);
         if (!queue) return message.reply('❌ Hiện không có bài hát nào đang phát!');
         if (!message.member.voice.channel || message.member.voice.channel.id !== queue.voiceChannel.id) {
             return message.reply('🔊 Bạn phải ở cùng kênh thoại với bot!');
         }
-        queue.skipping = true;
-        killProcesses(queue);
-        queue.player.stop();
+        const res = skipSong(message.guild.id);
+        if (res.error) return message.reply(res.error);
         await message.reply('⏭️ Đã bỏ qua bài hát hiện tại!');
     } else if (cmd === 'stop' || cmd === 'leave') {
         const queue = getQueue(message.guild.id);
@@ -1223,6 +1342,11 @@ client.on('messageCreate', async message => {
         await message.reply({
             embeds: [buildProfileEmbed(message.guild.id, message.member)],
             components: buildUserGameRows(message.member.id)
+        });
+    } else if (cmd === 'nv' || cmd === 'nhiemvu') {
+        await message.reply({
+            embeds: [buildQuestsEmbed(message.guild.id, message.member)],
+            components: buildQuestsButtons(message.guild.id, message.member)
         });
     } else if (cmd === 'tui' || cmd === 'bag') {
         await message.reply({
@@ -1269,6 +1393,17 @@ client.on('messageCreate', async message => {
             if (res.error) return message.reply(res.error);
             return message.reply({
                 content: `💎 <@${message.member.id}> đã cống hiến **${amount.toLocaleString()} 🪙** giúp Ban Nhạc **${res.band.name}** tăng thêm **+${res.gainedMinutes} phút cộng hưởng** (Hiện đạt **Lv.${res.bonus.bandLevel}**)!`,
+                embeds: [buildBandEmbed(message.guild.id, message.member)],
+                components: buildBandButtons(message.guild.id, message.member)
+            });
+        }
+        if (sub === 'kick') {
+            const target = message.mentions.members.first();
+            if (!target) return message.reply('⚠️ Cú pháp: `!bang kick @thanh_vien`');
+            const res = kickBandMember(message.guild.id, message.member, target.id);
+            if (res.error) return message.reply(res.error);
+            return message.reply({
+                content: `👢 Trưởng bang đã mời <@${res.kickedUserId}> rời khỏi Ban Nhạc **${res.band.name}**.`,
                 embeds: [buildBandEmbed(message.guild.id, message.member)],
                 components: buildBandButtons(message.guild.id, message.member)
             });
