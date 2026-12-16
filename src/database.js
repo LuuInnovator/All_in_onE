@@ -65,8 +65,12 @@ function ensureGuild(guildId) {
     if (!db.guilds[guildId]) {
         db.guilds[guildId] = { users: {}, bands: {} };
     }
-    if (!db.guilds[guildId].users) db.guilds[guildId].users = {};
-    if (!db.guilds[guildId].bands) db.guilds[guildId].bands = {};
+    if (!db.guilds[guildId].users || typeof db.guilds[guildId].users !== 'object') {
+        db.guilds[guildId].users = {};
+    }
+    if (!db.guilds[guildId].bands || typeof db.guilds[guildId].bands !== 'object') {
+        db.guilds[guildId].bands = {};
+    }
     return db.guilds[guildId];
 }
 
@@ -238,7 +242,7 @@ function getTopUsers(guildId, sortBy = 'level', limit = 10) {
     const users = Object.entries(guildData.users).map(([id, data]) => ({ id, ...data }));
     return users.sort((a, b) => {
         if (sortBy === 'music') return (b.musicSeconds || 0) - (a.musicSeconds || 0);
-        if (b[sortBy] !== a[sortBy]) return (b[sortBy] || 0) - (a[sortBy] || 0);
+        if ((b[sortBy] || 0) !== (a[sortBy] || 0)) return (b[sortBy] || 0) - (a[sortBy] || 0);
         return (b.musicSeconds || 0) - (a.musicSeconds || 0);
     }).slice(0, limit);
 }

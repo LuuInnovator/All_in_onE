@@ -70,4 +70,43 @@ const ACHIEVEMENTS = [
     }
 ];
 
-module.exports = { MUSIC_TIERS, ACHIEVEMENTS };
+const HUNT_ZONES = [
+    {
+        minLevel: 1,
+        name: '🌲 Rừng Thanh Âm',
+        monsters: [
+            { name: '🐺 Sói Gió Hoang', baseHp: 45, baseAtk: 8, goldMin: 60, goldMax: 110, exp: 35 },
+            { name: '🧚 Tinh Linh Lạc Nhịp', baseHp: 55, baseAtk: 10, goldMin: 80, goldMax: 135, exp: 45 },
+            { name: '🐗 Lợn Rừng Thiết Giáp', baseHp: 70, baseAtk: 12, goldMin: 95, goldMax: 160, exp: 55 }
+        ]
+    },
+    {
+        minLevel: 5,
+        name: '🕳️ Hang Động Cộng Hưởng',
+        monsters: [
+            { name: '🦇 Dơi Siêu Âm', baseHp: 110, baseAtk: 20, goldMin: 150, goldMax: 240, exp: 85 },
+            { name: '🗿 Người Đá Trầm Tích', baseHp: 145, baseAtk: 24, goldMin: 185, goldMax: 290, exp: 105 },
+            { name: '🕷️ Nhện Tơ Đàn Cổ', baseHp: 130, baseAtk: 27, goldMin: 200, goldMax: 310, exp: 115 }
+        ]
+    },
+    {
+        minLevel: 10,
+        name: '🔥 Hẻm Núi Hỏa Nhạc',
+        monsters: [
+            { name: '🦎 Kỳ Nhông Dung Nham', baseHp: 220, baseAtk: 38, goldMin: 300, goldMax: 460, exp: 170 },
+            { name: '🛡️ Hiệp Sĩ Lửa Đen', baseHp: 260, baseAtk: 44, goldMin: 350, goldMax: 520, exp: 200 },
+            { name: '🐉 Hỏa Long Nhỏ', baseHp: 300, baseAtk: 50, goldMin: 420, goldMax: 620, exp: 240 }
+        ]
+    },
+    {
+        minLevel: 20,
+        name: '🌌 Thánh Điện Chí Tôn',
+        monsters: [
+            { name: '⚔️ Hộ Vệ Thiên Âm', baseHp: 450, baseAtk: 72, goldMin: 650, goldMax: 950, exp: 360 },
+            { name: '👁️ Ác Ma Hỗn Mang', baseHp: 520, baseAtk: 85, goldMin: 780, goldMax: 1150, exp: 430 },
+            { name: '👑 Bán Thần Hủy Diệt', baseHp: 620, baseAtk: 96, goldMin: 920, goldMax: 1400, exp: 520 }
+        ]
+    }
+];
+
+module.exports = { MUSIC_TIERS, ACHIEVEMENTS, HUNT_ZONES };

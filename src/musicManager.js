@@ -19,7 +19,7 @@ const {
 } = require('./database');
 
 const queues = new Map();
-const YTDLP_CLIENT_ARGS = ['--extractor-args', 'youtube:player_client=android_vr,tv_embedded'];
+const YTDLP_CLIENT_ARGS = ['--extractor-args', 'youtube:player_client=android_vr,tv_embedded,web_creator'];
 
 const AUDIO_FILTERS = {
     off: { label: '🎛️ EQ: Tắt', speed: 1.0, args: [] },
@@ -31,6 +31,13 @@ const AUDIO_FILTERS = {
 
 function getQueue(guildId) {
     return queues.get(guildId);
+}
+
+function toggleAutoplay(guildId) {
+    const queue = queues.get(guildId);
+    if (!queue) return { error: '❌ Hiện không có bài hát nào đang phát!' };
+    queue.autoplay = !queue.autoplay;
+    return { ok: true, autoplay: queue.autoplay };
 }
 
 function killProcesses(queue) {
@@ -105,11 +112,11 @@ function buildTimelineBar(elapsedSec, totalSec) {
     return `${bar} \`${formatDuration(clamped)} / ${formatDuration(totalSec)}\``;
 }
 
-function fetchTracks(query) {
+function fetchTracks(query, customSearchPrefix = 'ytsearch1') {
     return new Promise((resolve, reject) => {
         const isUrl = /^https?:\/\//i.test(query);
         const isPlaylistUrl = isUrl && /[?&]list=/i.test(query) && !/[?&]v=/i.test(query);
-        const searchArg = isUrl ? query : `ytsearch1:${query}`;
+        const searchArg = isUrl ? query : `${customSearchPrefix}:${query}`;
 
         const args = [
             searchArg,
@@ -123,7 +130,7 @@ function fetchTracks(query) {
             '--quiet'
         ];
 
-        if (isPlaylistUrl) {
+        if (isPlaylistUrl || customSearchPrefix !== 'ytsearch1') {
             args.push('--flat-playlist', '--playlist-end', '15');
         } else {
             args.push('--no-playlist');
@@ -149,13 +156,13 @@ function fetchTracks(query) {
                             url: v.webpage_url || (v.id ? `https://www.youtube.com/watch?v=${v.id}` : v.url),
                             durationSeconds: Number(v.duration) || 0,
                             duration: formatDuration(v.duration),
-                            thumbnail: v.thumbnail || (v.thumbnails?.[0]?.url || ''),
+                            thumbnail: v.thumbnail || (Array.isArray(v.thumbnails) && v.thumbnails[0]?.url ? v.thumbnails[0].url : ''),
                             streamUrl: null,
                             streamUrlFetchedAt: 0,
                             disableDirectUrl: false
                         }))
                         .filter(t => Boolean(t.url));
-                    if (!tracks.length) return reject(new Error('Playlist trống'));
+                    if (!tracks.length) return reject(new Error('Danh sách trống'));
                     return resolve(tracks);
                 }
 
@@ -183,7 +190,7 @@ function fetchTracks(query) {
 function resolveStreamUrl(song) {
     return new Promise((resolve, reject) => {
         if (song.disableDirectUrl) return reject(new Error('Direct URL disabled'));
-        if (song.streamUrl && Date.now() - (song.streamUrlFetchedAt || 0) < 3 * 3600 * 1000) {
+        if (song.streamUrl && Date.now() - (song.streamUrlFetchedAt || 0) < 2 * 3600 * 1000) {
             return resolve(song.streamUrl);
         }
 
@@ -283,16 +290,16 @@ function createNowPlayingEmbed(song, queue) {
 
     const embed = new EmbedBuilder()
         .setColor('#FF007F')
-        .setAuthor({ name: `🎶 TRÌNH PHÁT NHẠC PRO v4.8 • ${statusText}` })
+        .setAuthor({ name: `🎶 TRÌNH PHÁT NHẠC PRO v5.0 • ${statusText}` })
         .setTitle(song.title)
         .setURL(song.url)
         .setDescription(`${timeline}`)
         .addFields(
             { name: '⏱️ Thời lượng', value: `\`${formatDuration(displayElapsed)} / ${song.duration}\``, inline: true },
             { name: '👤 Yêu cầu bởi', value: `<@${song.requesterId}>`, inline: true },
-            { name: '🔊 Âm lượng / EQ', value: `\`${Math.round(queue.volume * 100)}%\` | \`${queue.filter.toUpperCase()}\``, inline: true }
+            { name: '🔊 Âm lượng / EQ / Auto', value: `\`${Math.round(queue.volume * 100)}%\` | \`${queue.filter.toUpperCase()}\` | \`${queue.autoplay ? 'AUTO ON' : 'AUTO OFF'}\``, inline: true }
         )
-        .setFooter({ text: '💡 Đổi EQ / dùng /seek để tua nhanh • Bấm 🔄 cập nhật thanh tiến trình!' })
+        .setFooter({ text: '💡 Dùng /seek để tua • /autoplay để tự nối nhạc • Bấm 🔄 làm mới!' })
         .setTimestamp();
 
     if (song.thumbnail) embed.setThumbnail(song.thumbnail);
@@ -320,7 +327,7 @@ async function seekSong(guildId, targetSeconds) {
 }
 
 async function enqueuePrebuiltSongs(guild, textChannel, voiceChannel, songList, member) {
-    if (!songList.length) return;
+    if (!Array.isArray(songList) || !songList.length) return;
     const formatted = songList.map(s => ({
         ...s,
         requesterId: member.id,
@@ -357,6 +364,7 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
         player,
         songs: [...initialSongs],
         loop: 'off',
+        autoplay: false,
         filter: 'off',
         speedRate: 1.0,
         volume: 1.0,
@@ -430,12 +438,28 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
 
     queues.set(guild.id, queue);
 
-    player.on(AudioPlayerStatus.Idle, () => {
+    player.on(AudioPlayerStatus.Idle, async () => {
         const currentQueue = queues.get(guild.id);
         if (!currentQueue || currentQueue.isProcessing || currentQueue.isReloading) return;
         if (currentQueue.activeGeneration !== currentQueue.playGeneration) return;
 
         const finishedSong = currentQueue.songs[0];
+        const playedDuration = getElapsedSeconds(currentQueue);
+
+        // Tự động phục hồi nếu bài hát ngắt sớm bất thường do YouTube 403
+        if (
+            finishedSong &&
+            !currentQueue.skipping &&
+            !finishedSong.retriedPipe &&
+            finishedSong.durationSeconds > 20 &&
+            playedDuration < 4
+        ) {
+            finishedSong.retriedPipe = true;
+            finishedSong.disableDirectUrl = true;
+            finishedSong.streamUrl = null;
+            return processQueue(guild.id, 0);
+        }
+
         if (currentQueue.skipping) {
             currentQueue.skipping = false;
             currentQueue.songs.shift();
@@ -446,6 +470,18 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
             currentQueue.songs.push(finishedSong);
         } else {
             currentQueue.songs.shift();
+        }
+
+        if (currentQueue.songs.length === 0 && currentQueue.autoplay && finishedSong) {
+            try {
+                const candidates = await fetchTracks(`${finishedSong.title} audio`, 'ytsearch3');
+                const nextAuto = candidates.find(c => c.url !== finishedSong.url) || candidates[0];
+                if (nextAuto) {
+                    nextAuto.requesterId = finishedSong.requesterId;
+                    currentQueue.songs.push(nextAuto);
+                    textChannel.send(`📻 **Autoplay:** Tự động nối bài **[${nextAuto.title}](${nextAuto.url})**`).catch(() => {});
+                }
+            } catch (_) {}
         }
 
         if (currentQueue.songs.length > 0) {
@@ -670,6 +706,7 @@ module.exports = {
     getElapsedSeconds,
     skipSong,
     seekSong,
+    toggleAutoplay,
     killProcesses,
     cleanupQueue,
     cleanupAllQueues,

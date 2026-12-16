@@ -1,202 +1,201 @@
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
 const { getUser, saveDB } = require('../database');
 
-const BAUCUA_ITEMS = {
-    bau: { name: 'Bầu', icon: '🍐' },
-    cua: { name: 'Cua', icon: '🦀' },
-    tom: { name: 'Tôm', icon: '🦐' },
-    ca: { name: 'Cá', icon: '🐟' },
-    ga: { name: 'Gà', icon: '🐓' },
-    nai: { name: 'Nai', icon: '🦌' }
-};
-
-async function fetchLyricsEmbed(rawQuery) {
-    const cleaned = rawQuery
-        .replace(/\(official.*?\)|\[official.*?\]|\(lyrics.*?\)|\[lyrics.*?\]|\(mv.*?\)|\[mv.*?\]|\|.*/gi, '')
-        .trim();
-
-    if (!cleaned) {
+async function fetchLyricsEmbed(query) {
+    const cleanQuery = (query || '').trim();
+    if (!cleanQuery) {
         return new EmbedBuilder()
             .setColor('#E74C3C')
-            .setDescription('⚠️ Hãy nhập tên bài hát hoặc bật một bài nhạc trước khi tìm lời!');
+            .setDescription('⚠️ Hãy nhập tên bài hát hoặc phát nhạc trước khi tìm lời!');
     }
 
     try {
-        const res = await fetch(`https://lrclib.net/api/search?q=${encodeURIComponent(cleaned)}`);
-        if (!res.ok) throw new Error('API lỗi');
-        const list = await res.json();
-        const item = Array.isArray(list) ? list.find(x => x.plainLyrics) : null;
+        const url = `https://lrclib.net/api/search?q=${encodeURIComponent(cleanQuery)}`;
+        const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        const match = Array.isArray(data) ? data.find(item => item.plainLyrics || item.syncedLyrics) : null;
 
-        if (!item) {
+        if (!match) {
             return new EmbedBuilder()
                 .setColor('#E67E22')
-                .setDescription(`🔍 Không tìm thấy lời bài hát cho từ khóa: **${cleaned}**`);
+                .setDescription(`🔍 Không tìm thấy lời bài hát cho từ khóa: **${cleanQuery}**`);
         }
 
-        const lyricsText = item.plainLyrics.length > 3800
-            ? `${item.plainLyrics.slice(0, 3800)}...\n*(Đã rút gọn do vượt quá giới hạn hiển thị Discord)*`
-            : item.plainLyrics;
+        const rawLyrics = match.plainLyrics || (match.syncedLyrics || '').replace(/\[\d{2}:\d{2}(?:\.\d+)?\]/g, '').trim();
+        const clipped = rawLyrics.length > 3800 ? `${rawLyrics.slice(0, 3800)}\n... *(Đã rút gọn)*` : rawLyrics;
 
         return new EmbedBuilder()
-            .setColor('#00E5FF')
-            .setTitle(`🎤 ${item.trackName} — ${item.artistName}`)
-            .setDescription(lyricsText)
-            .setFooter({ text: 'Nguồn lời bài hát: LRCLIB' });
+            .setColor('#9B59B6')
+            .setTitle(`🎤 LỜI BÀI HÁT: ${match.trackName || cleanQuery}`)
+            .setAuthor({ name: match.artistName || 'Nghệ sĩ' })
+            .setDescription(clipped || '_Không có nội dung lời._');
     } catch (_) {
         return new EmbedBuilder()
             .setColor('#E74C3C')
-            .setDescription('❌ Lỗi kết nối máy chủ lời bài hát, vui lòng thử lại sau!');
+            .setDescription('❌ Dịch vụ lời bài hát tạm thời không phản hồi, vui lòng thử lại sau!');
     }
 }
 
 function buildQueueEmbed(queue) {
-    const list = queue.songs
-        .slice(0, 12)
-        .map((s, i) => `${i === 0 ? '▶️ **Đang phát:**' : `\`#${i}\``} [${s.title}](${s.url}) (\`${s.duration}\`)`)
-        .join('\n');
+    const songs = Array.isArray(queue?.songs) ? queue.songs : [];
+    const current = songs[0];
+    const upcoming = songs.slice(1, 11);
+
+    const listText = upcoming.length
+        ? upcoming.map((s, idx) => `**${idx + 1}.** [${s.title}](${s.url}) (\`${s.duration}\`)`).join('\n')
+        : '_Không có bài hát nào đang chờ phía sau._';
 
     return new EmbedBuilder()
         .setColor('#00E5FF')
-        .setTitle(`📜 Danh sách chờ (${queue.songs.length} bài)`)
-        .setDescription(list || 'Trống');
+        .setTitle(`📜 DANH SÁCH CHỜ (${songs.length} BÀI)`)
+        .setDescription(
+            `**▶️ Đang phát:** ${current ? `[${current.title}](${current.url}) (\`${current.duration}\`)` : 'Trống'}\n` +
+            `**🔁 Chế độ lặp:** \`${(queue?.loop || 'off').toUpperCase()}\` | **📻 Autoplay:** \`${queue?.autoplay ? 'BẬT' : 'TẮT'}\`\n\n` +
+            `**Tiếp theo:**\n${listText}`
+        );
 }
 
 function buildPlaylistPayload(guildId, member) {
     const u = getUser(guildId, member.id, member.user.username);
-    const listText = u.playlist.length
-        ? u.playlist.map((s, i) => `**#${i + 1}** [${s.title}](${s.url}) (\`${s.duration}\`)`).join('\n')
-        : '_Playlist của bạn đang trống! Bấm nút **❤️ Lưu** trên trình phát nhạc để thêm bài._';
+    const list = Array.isArray(u.playlist) ? u.playlist : [];
+
+    const lines = list.length
+        ? list.map((s, i) => `**${i + 1}.** [${s.title}](${s.url}) (\`${s.duration || 'N/A'}\`)`).join('\n')
+        : '_Playlist của bạn đang trống. Hãy bấm nút **❤️ Lưu** trên trình phát nhạc để thêm bài!_';
 
     const embed = new EmbedBuilder()
         .setColor('#E91E63')
-        .setTitle(`💿 PLAYLIST CÁ NHÂN • ${member.user.username.toUpperCase()} (${u.playlist.length}/20)`)
-        .setDescription(listText);
+        .setTitle(`❤️ PLAYLIST CÁ NHÂN CỦA ${member.user.username.toUpperCase()} (${list.length}/20)`)
+        .setDescription(lines);
 
     const row = new ActionRowBuilder().addComponents(
         new ButtonBuilder()
             .setCustomId(`pl_play_all:${member.id}`)
-            .setLabel('▶️ Phát Toàn Bộ Playlist')
+            .setLabel('▶️ Phát Tất Cả')
             .setStyle(ButtonStyle.Success)
-            .setDisabled(u.playlist.length === 0),
+            .setDisabled(list.length === 0),
         new ButtonBuilder()
             .setCustomId(`pl_clear:${member.id}`)
-            .setLabel('🗑️ Xóa Sạch Playlist')
+            .setLabel('🗑️ Xóa Hết')
             .setStyle(ButtonStyle.Danger)
-            .setDisabled(u.playlist.length === 0)
+            .setDisabled(list.length === 0)
     );
 
     return { embeds: [embed], components: [row] };
 }
 
 function playTaiXiu(guildId, member, choice, bet) {
+    const pick = (choice || '').toLowerCase();
+    if (pick !== 'tai' && pick !== 'xiu') {
+        return { content: '⚠️ Hãy chọn cửa **tai** (Tài) hoặc **xiu** (Xỉu)!' };
+    }
+    if (isNaN(bet) || bet < 10) {
+        return { content: '❌ Mức cược Tài Xỉu tối thiểu là **10 🪙**!' };
+    }
     const u = getUser(guildId, member.id, member.user.username);
-    if (isNaN(bet) || bet < 10) return { content: '❌ Số vàng cược tối thiểu là **10 🪙**!' };
-    if (u.gold < bet) return { content: `❌ Bạn không đủ vàng! Hiện có: **${u.gold.toLocaleString()} 🪙**.` };
+    if (u.gold < bet) {
+        return { content: `❌ Bạn chỉ có **${u.gold.toLocaleString()} 🪙**, không đủ để đặt cược!` };
+    }
 
     const d1 = Math.floor(Math.random() * 6) + 1;
     const d2 = Math.floor(Math.random() * 6) + 1;
     const d3 = Math.floor(Math.random() * 6) + 1;
-    const total = d1 + d2 + d3;
-    const result = total >= 11 ? 'tai' : 'xiu';
-    const resultText = result === 'tai' ? 'TÀI' : 'XỈU';
-    const won = choice === result;
+    const sum = d1 + d2 + d3;
+    const result = sum >= 11 ? 'tai' : 'xiu';
+    const win = pick === result;
 
-    if (won) u.gold += bet;
-    else u.gold -= bet;
+    if (win) u.gold += bet;
+    else u.gold = Math.max(0, u.gold - bet);
     saveDB();
 
-    return {
-        embeds: [
-            new EmbedBuilder()
-                .setColor(won ? '#2ECC71' : '#E74C3C')
-                .setTitle(`🎲 TÀI XỈU • KẾT QUẢ: ${resultText} (${total} ĐIỂM)`)
-                .setDescription(
-                    `Xúc xắc: **[ ${d1} ] - [ ${d2} ] - [ ${d3} ]**\n` +
-                    `Bạn chọn: **${choice === 'tai' ? 'TÀI' : 'XỈU'}** | Cược: **${bet.toLocaleString()} 🪙**\n\n` +
-                    (won
-                        ? `🎉 **THẮNG LỚN!** Nhận **+${bet.toLocaleString()} 🪙** (Tổng: **${u.gold.toLocaleString()} 🪙**)`
-                        : `💸 **THUA CUỘC!** Mất **-${bet.toLocaleString()} 🪙** (Còn: **${u.gold.toLocaleString()} 🪙**)`)
-                )
-        ]
-    };
+    const embed = new EmbedBuilder()
+        .setColor(win ? '#2ECC71' : '#E74C3C')
+        .setTitle('🎲 KẾT QUẢ TÀI XỈU')
+        .setDescription(
+            `Xúc xắc: **${d1} - ${d2} - ${d3}** (Tổng: **${sum}** — **${result === 'tai' ? 'TÀI' : 'XỈU'}**)\n` +
+            (win
+                ? `🎉 Chúc mừng <@${member.id}> thắng **+${bet.toLocaleString()} 🪙**! (Số dư: **${u.gold.toLocaleString()} 🪙**)`
+                : `💸 Rất tiếc <@${member.id}> thua **-${bet.toLocaleString()} 🪙**! (Số dư: **${u.gold.toLocaleString()} 🪙**)`)
+        );
+    return { embeds: [embed] };
 }
 
 function playBauCua(guildId, member, pick, bet) {
-    if (!BAUCUA_ITEMS[pick]) {
-        return { content: '⚠️ Chọn 1 trong 6 linh vật: `bau`, `cua`, `tom`, `ca`, `ga`, `nai`!' };
+    const valid = {
+        bau: '🍐 Bầu',
+        cua: '🦀 Cua',
+        tom: '🦐 Tôm',
+        ca: '🐟 Cá',
+        ga: '🐓 Gà',
+        nai: '🦌 Nai'
+    };
+    const key = (pick || '').toLowerCase();
+    if (!valid[key]) {
+        return { content: '⚠️ Linh vật hợp lệ: `bau`, `cua`, `tom`, `ca`, `ga`, `nai`!' };
+    }
+    if (isNaN(bet) || bet < 10) {
+        return { content: '❌ Mức cược Bầu Cua tối thiểu là **10 🪙**!' };
     }
     const u = getUser(guildId, member.id, member.user.username);
-    if (isNaN(bet) || bet < 10) return { content: '❌ Số vàng cược tối thiểu là **10 🪙**!' };
-    if (u.gold < bet) return { content: `❌ Không đủ vàng! Hiện có: **${u.gold.toLocaleString()} 🪙**.` };
+    if (u.gold < bet) {
+        return { content: `❌ Bạn chỉ có **${u.gold.toLocaleString()} 🪙**, không đủ để đặt cược!` };
+    }
 
-    const keys = Object.keys(BAUCUA_ITEMS);
-    const rolled = [
-        keys[Math.floor(Math.random() * 6)],
-        keys[Math.floor(Math.random() * 6)],
-        keys[Math.floor(Math.random() * 6)]
+    const keys = Object.keys(valid);
+    const rolls = [
+        keys[Math.floor(Math.random() * keys.length)],
+        keys[Math.floor(Math.random() * keys.length)],
+        keys[Math.floor(Math.random() * keys.length)]
     ];
+    const matches = rolls.filter(r => r === key).length;
 
-    const matches = rolled.filter(k => k === pick).length;
-    const rolledDisplay = rolled.map(k => `${BAUCUA_ITEMS[k].icon} ${BAUCUA_ITEMS[k].name}`).join('  |  ');
-
-    let summary = '';
     if (matches > 0) {
-        const winAmount = bet * matches;
-        u.gold += winAmount;
-        summary = `🎉 **TRÚNG ${matches} NHÁY!** Bạn thắng **+${winAmount.toLocaleString()} 🪙** (Tổng: **${u.gold.toLocaleString()} 🪙**)`;
+        u.gold += bet * matches;
     } else {
-        u.gold -= bet;
-        summary = `💸 **TRẬT LẤT!** Bạn mất **-${bet.toLocaleString()} 🪙** (Còn: **${u.gold.toLocaleString()} 🪙**)`;
+        u.gold = Math.max(0, u.gold - bet);
     }
     saveDB();
 
-    return {
-        embeds: [
-            new EmbedBuilder()
-                .setColor(matches > 0 ? '#2ECC71' : '#E74C3C')
-                .setTitle('🦀 SÒNG BẦU CUA TÔM CÁ')
-                .setDescription(
-                    `**Kết quả lắc bát:**\n${rolledDisplay}\n\n` +
-                    `Bạn đặt: **${BAUCUA_ITEMS[pick].icon} ${BAUCUA_ITEMS[pick].name}** (**${bet.toLocaleString()} 🪙**)\n\n${summary}`
-                )
-        ]
-    };
+    const embed = new EmbedBuilder()
+        .setColor(matches > 0 ? '#2ECC71' : '#E74C3C')
+        .setTitle('🦀 KẾT QUẢ BẦU CUA')
+        .setDescription(
+            `Kết quả mở bát: **${rolls.map(r => valid[r]).join(' | ')}**\n` +
+            `Bạn đặt: **${valid[key]}** (**${bet.toLocaleString()} 🪙**)\n\n` +
+            (matches > 0
+                ? `🎉 Trúng **${matches} nháy**, nhận **+${(bet * matches).toLocaleString()} 🪙**! (Số dư: **${u.gold.toLocaleString()} 🪙**)`
+                : `💸 Trật rồi! Mất **-${bet.toLocaleString()} 🪙** (Số dư: **${u.gold.toLocaleString()} 🪙**)`)
+        );
+    return { embeds: [embed] };
 }
 
 function buildHelpEmbed() {
     return new EmbedBuilder()
-        .setColor('#5865F2')
-        .setTitle('✨ HƯỚNG DẪN BOT ÂM NHẠC & TU LUYỆN ÂM LUẬT v4.7')
-        .setDescription('Hỗ trợ đầy đủ **Slash Command (`/`)** và **Lệnh nhanh (`!`)** trên các máy chủ được cấp phép!')
+        .setColor('#00E5FF')
+        .setTitle('📖 HƯỚNG DẪN BOT NHẠC & RPG v5.0')
+        .setDescription('Hỗ trợ đầy đủ cả **Slash Command (`/`)** và **Prefix (`!`)**:')
         .addFields(
             {
-                name: '🎶 Âm Nhạc Pro & Lời Bài Hát',
-                value:
-                    '• `/play <tên/link/playlist>` (`!p`): Phát nhạc/Playlist YouTube, chỉnh EQ (**Bassboost / Nightcore / Slowed / 8D**) ngay tại giây đang nghe.\n' +
-                    '• `/seek <giây>` (`!seek 1:30`): Tua nhanh đến mốc thời gian mong muốn.\n' +
-                    '• `/lyrics [tên_bài]` (`!lyrics`) | `/nowplaying` (`!np`) | `/volume <10-200>` (`!vol`) | `/loop` (`!loop`).\n' +
-                    '• `/skip` (`!skip`) | `/stop` (`!stop`) | `/queue` (`!q`) | `/xoa <số>` (`!xoa`) | `/playlist` (`!pl`).'
+                name: '🎶 Trình Phát Nhạc',
+                value: '`/play` (`!p`) • `/skip` • `/stop` • `/queue` (`!q`) • `/nowplaying` (`!np`) • `/seek` • `/volume` (`!vol`) • `/loop` • `/autoplay` • `/lyrics` • `/playlist` (`!pl`)'
             },
             {
-                name: '⚔️ Tu Luyện Âm Luật, Thành Tựu & Ban Nhạc',
-                value:
-                    '• `/rpg` (`!rpg`): Săn quái, Đào mỏ, Câu cá, Rèn Nhạc Khí/Giáp, Cửa hàng.\n' +
-                    '• `/nhiemvu` (`!nv`) | `/thanhtuu` (`!tt`) | `/tui` (`!tui`).\n' +
-                    '• `/bang` (`!bang`): Tạo, gia nhập, cống hiến vàng (`!bang conghien <vàng>`), kick thành viên (`!bang kick @user`).\n' +
-                    '• `/boss` (`!boss`): Triệu hồi Boss Thế Giới (HP tự cân chỉnh theo server).'
+                name: '⚔️ Nhập Vai & Khu Vực Săn',
+                value: '`/rpg` (`!rpg`) • `!hunt` • `!mine` • `!fish` • `!heal` • `!daily` • `!upgrade wp/ar` • `!gacha` • `/tui` • `/nhiemvu` • `/thanhtuu` • `/nhacdao`'
             },
             {
-                name: '🏟️ Đấu Trường PvP, Chuyển Vàng & Mini-Game',
-                value:
-                    '• `/dautruong @user <vàng>` (`!dt @user <vàng>`): Gửi thư khiêu chiến RPG 1v1.\n' +
-                    '• `/chuyenvang @user <vàng>` (`!chuyenvang`): Chuyển vàng cho người chơi khác.\n' +
-                    '• `/taixiu` (`!tx`) | `/baucua` (`!bc`) | `/pvp` (`!pvp` Oẳn Tù Tì) | `/top` (`!top`).'
+                name: '🎸 Ban Nhạc & Đấu Trường',
+                value: '`/bang` (`!bang tao/vao/conghien/kick/roi`) • `/boss` • `/dautruong` • `/pvp` • `/chuyenvang` • `/top`'
+            },
+            {
+                name: '🎲 Giải Trí & Tiện Ích',
+                value: '`/taixiu` (`!tx`) • `/baucua` (`!bc`) • `/nhacnho` • `/duyetserver` • `/give`'
             }
         );
 }
 
 module.exports = {
-    BAUCUA_ITEMS,
     fetchLyricsEmbed,
     buildQueueEmbed,
     buildPlaylistPayload,

@@ -4,18 +4,22 @@ const {
     GatewayIntentBits,
     REST,
     Routes,
+    SlashCommandBuilder,
     EmbedBuilder,
     ActionRowBuilder,
     ButtonBuilder,
     ButtonStyle
 } = require('discord.js');
-
-const { cleanupAllQueues } = require('./musicManager');
-const { isGuildApproved, getApprovedGuilds, getAllGuilds, getUser, saveDB } = require('./database');
-const { calculateDailyRewards } = require('./gameManager');
-const { slashCommands } = require('./commands/slashCommands');
 const { handleInteraction } = require('./handlers/interactionHandler');
 const { handleMessage } = require('./handlers/messageHandler');
+const { cleanupAllQueues } = require('./musicManager');
+const { getApprovedGuilds, getAllGuilds, saveDB } = require('./database');
+
+const TOKEN = (process.env.DISCORD_TOKEN || '').trim();
+if (!TOKEN) {
+    console.error('❌ Thiếu DISCORD_TOKEN trong file .env!');
+    process.exit(1);
+}
 
 const client = new Client({
     intents: [
@@ -30,120 +34,237 @@ const client = new Client({
     }
 });
 
-const OWNER_ID = (process.env.OWNER_ID || '').trim();
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+const commands = [
+    new SlashCommandBuilder()
+        .setName('play')
+        .setDescription('Phát nhạc YouTube (tên bài, link video hoặc link playlist)')
+        .addStringOption(o => o.setName('bai_hat').setDescription('Tên bài hát hoặc URL').setRequired(true)),
+    new SlashCommandBuilder()
+        .setName('autoplay')
+        .setDescription('Bật/Tắt chế độ tự động phát bài liên quan khi hết hàng đợi'),
+    new SlashCommandBuilder()
+        .setName('seek')
+        .setDescription('Tua bài hát hiện tại tới số giây mong muốn')
+        .addIntegerOption(o => o.setName('giay').setDescription('Vị trí giây muốn tua tới').setRequired(true).setMinValue(0)),
+    new SlashCommandBuilder()
+        .setName('nowplaying')
+        .setDescription('Hiển thị bảng điều khiển bài hát đang phát'),
+    new SlashCommandBuilder()
+        .setName('lyrics')
+        .setDescription('Tìm lời bài hát đang phát hoặc theo tên')
+        .addStringOption(o => o.setName('ten_bai').setDescription('Tên bài hát cần tìm lời').setRequired(false)),
+    new SlashCommandBuilder()
+        .setName('volume')
+        .setDescription('Điều chỉnh âm lượng trình phát nhạc (10% - 200%)')
+        .addIntegerOption(o => o.setName('muc').setDescription('Mức âm lượng (%)').setRequired(true).setMinValue(10).setMaxValue(200)),
+    new SlashCommandBuilder()
+        .setName('loop')
+        .setDescription('Chọn chế độ lặp nhạc')
+        .addStringOption(o =>
+            o.setName('che_do')
+                .setDescription('Chế độ lặp')
+                .setRequired(true)
+                .addChoices(
+                    { name: 'Tắt lặp', value: 'off' },
+                    { name: 'Lặp 1 bài hiện tại', value: 'song' },
+                    { name: 'Lặp toàn bộ hàng đợi', value: 'queue' }
+                )
+        ),
+    new SlashCommandBuilder().setName('skip').setDescription('Bỏ qua bài hát hiện tại'),
+    new SlashCommandBuilder().setName('stop').setDescription('Dừng nhạc và rời khỏi kênh thoại'),
+    new SlashCommandBuilder().setName('queue').setDescription('Xem danh sách bài hát đang chờ'),
+    new SlashCommandBuilder()
+        .setName('xoa')
+        .setDescription('Xóa một bài hát khỏi hàng đợi theo số thứ tự')
+        .addIntegerOption(o => o.setName('vi_tri').setDescription('Số thứ tự bài trong hàng đợi').setRequired(true).setMinValue(1)),
+    new SlashCommandBuilder().setName('playlist').setDescription('Xem và phát Playlist cá nhân đã lưu'),
+    new SlashCommandBuilder().setName('rpg').setDescription('Mở bảng nhân vật RPG & Nhạc Đạo'),
+    new SlashCommandBuilder().setName('nhiemvu').setDescription('Xem và nhận thưởng Nhiệm Vụ Hằng Ngày'),
+    new SlashCommandBuilder().setName('thanhtuu').setDescription('Xem và nhận thưởng Thành Tựu'),
+    new SlashCommandBuilder().setName('tui').setDescription('Mở túi đồ vật phẩm của bạn'),
+    new SlashCommandBuilder().setName('nhacdao').setDescription('Xem bảng Cảnh Giới Âm Nhạc và chỉ số cộng thêm'),
+    new SlashCommandBuilder().setName('nhacnho').setDescription('Bật/Tắt tự động nhắn DM nhắc điểm danh hằng ngày'),
+    new SlashCommandBuilder()
+        .setName('bang')
+        .setDescription('Quản lý Ban Nhạc (Guild)')
+        .addStringOption(o =>
+            o.setName('hanh_dong')
+                .setDescription('Thao tác Ban Nhạc')
+                .setRequired(false)
+                .addChoices(
+                    { name: 'Xem thông tin bang', value: 'xem' },
+                    { name: 'Tạo bang mới (2,000 Vàng)', value: 'tao' },
+                    { name: 'Gia nhập bang', value: 'vao' },
+                    { name: 'Cống hiến Vàng cho bang', value: 'conghien' },
+                    { name: 'Mời thành viên rời bang', value: 'kick' },
+                    { name: 'Rời khỏi bang', value: 'roi' }
+                )
+        )
+        .addStringOption(o => o.setName('tham_so').setDescription('Tên bang hoặc số vàng cống hiến').setRequired(false))
+        .addUserOption(o => o.setName('thanh_vien').setDescription('Thành viên muốn kick (nếu chọn kick)').setRequired(false)),
+    new SlashCommandBuilder()
+        .setName('dautruong')
+        .setDescription('Khiêu chiến RPG 1v1 đặt cược Vàng')
+        .addUserOption(o => o.setName('doi_thu').setDescription('Người chơi muốn khiêu chiến').setRequired(true))
+        .addIntegerOption(o => o.setName('tien_cuoc').setDescription('Số vàng cược (tối thiểu 50)').setRequired(true).setMinValue(50)),
+    new SlashCommandBuilder()
+        .setName('chuyenvang')
+        .setDescription('Chuyển Vàng cho người chơi khác (Phí 5%)')
+        .addUserOption(o => o.setName('nguoi_nhan').setDescription('Người nhận vàng').setRequired(true))
+        .addIntegerOption(o => o.setName('so_vang').setDescription('Số vàng muốn chuyển').setRequired(true).setMinValue(10)),
+    new SlashCommandBuilder().setName('boss').setDescription('Triệu hồi hoặc xem World Boss máy chủ'),
+    new SlashCommandBuilder()
+        .setName('taixiu')
+        .setDescription('Chơi minigame Tài Xỉu đặt cược Vàng')
+        .addStringOption(o =>
+            o.setName('cua')
+                .setDescription('Chọn cửa Tài hoặc Xỉu')
+                .setRequired(true)
+                .addChoices({ name: 'Tài (11-18)', value: 'tai' }, { name: 'Xỉu (3-10)', value: 'xiu' })
+        )
+        .addIntegerOption(o => o.setName('tien_cuoc').setDescription('Số vàng đặt cược').setRequired(true).setMinValue(10)),
+    new SlashCommandBuilder()
+        .setName('baucua')
+        .setDescription('Chơi minigame Bầu Cua đặt cược Vàng')
+        .addStringOption(o =>
+            o.setName('linh_vat')
+                .setDescription('Chọn linh vật')
+                .setRequired(true)
+                .addChoices(
+                    { name: '🍐 Bầu', value: 'bau' },
+                    { name: '🦀 Cua', value: 'cua' },
+                    { name: '🦐 Tôm', value: 'tom' },
+                    { name: '🐟 Cá', value: 'ca' },
+                    { name: '🐓 Gà', value: 'ga' },
+                    { name: '🦌 Nai', value: 'nai' }
+                )
+        )
+        .addIntegerOption(o => o.setName('tien_cuoc').setDescription('Số vàng đặt cược').setRequired(true).setMinValue(10)),
+    new SlashCommandBuilder()
+        .setName('pvp')
+        .setDescription('Thách đấu Oẳn Tù Tì PvP đặt cược Vàng')
+        .addUserOption(o => o.setName('doi_thu').setDescription('Đối thủ thách đấu').setRequired(true))
+        .addIntegerOption(o => o.setName('tien_cuoc').setDescription('Số vàng đặt cược').setRequired(true).setMinValue(20)),
+    new SlashCommandBuilder()
+        .setName('top')
+        .setDescription('Xem Bảng Xếp Hạng máy chủ')
+        .addStringOption(o =>
+            o.setName('loai')
+                .setDescription('Tiêu chí xếp hạng')
+                .setRequired(false)
+                .addChoices(
+                    { name: 'Cấp độ RPG', value: 'level' },
+                    { name: 'Tài sản Vàng', value: 'gold' },
+                    { name: 'Thời gian nghe nhạc', value: 'music' }
+                )
+        ),
+    new SlashCommandBuilder().setName('help').setDescription('Xem danh sách hướng dẫn toàn bộ lệnh'),
+    new SlashCommandBuilder()
+        .setName('duyetserver')
+        .setDescription('[Owner] Cấp phép hoặc thu hồi quyền hoạt động của bot tại server')
+        .addStringOption(o =>
+            o.setName('hanh_dong')
+                .setDescription('Hành động quản trị')
+                .setRequired(true)
+                .addChoices(
+                    { name: 'Duyệt cấp phép server', value: 'duyet' },
+                    { name: 'Hủy cấp phép server', value: 'huy' },
+                    { name: 'Xem danh sách server đã duyệt', value: 'danhsach' },
+                    { name: 'Cho bot rời server hiện tại', value: 'roi' }
+                )
+        )
+        .addStringOption(o => o.setName('server_id').setDescription('ID máy chủ (bỏ trống = server hiện tại)').setRequired(false)),
+    new SlashCommandBuilder()
+        .setName('give')
+        .setDescription('[Owner] Tặng tài nguyên cho người chơi')
+        .addUserOption(o => o.setName('nguoi_nhan').setDescription('Người nhận').setRequired(true))
+        .addStringOption(o =>
+            o.setName('loai')
+                .setDescription('Loại tài nguyên')
+                .setRequired(true)
+                .addChoices(
+                    { name: '🪙 Vàng', value: 'gold' },
+                    { name: '💎 Đá Quý', value: 'gem' },
+                    { name: '🎟️ Vé Quay', value: 'ticket' }
+                )
+        )
+        .addIntegerOption(o => o.setName('so_luong').setDescription('Số lượng').setRequired(true).setMinValue(1))
+].map(c => c.toJSON());
 
-async function checkAndSendDailyReminders() {
-    if (!client.isReady()) return;
-    const guilds = getAllGuilds();
-    const now = Date.now();
-    const DAY_MS = 86400000;
-
-    for (const [guildId, guildData] of Object.entries(guilds)) {
-        if (!isGuildApproved(guildId)) continue;
-        const guild = client.guilds.cache.get(guildId);
-        if (!guild || !guildData.users) continue;
-
-        for (const [userId] of Object.entries(guildData.users)) {
-            const u = getUser(guildId, userId);
-            if (!u.dmRemind) continue;
-
-            const canClaim = now - u.lastDaily >= DAY_MS;
-            const notRemindedRecently = now - u.lastDailyRemind >= DAY_MS;
-
-            if (canClaim && notRemindedRecently) {
-                const member = guild.members.cache.get(userId) || await guild.members.fetch(userId).catch(() => null);
-                if (!member) continue;
-
-                u.lastDailyRemind = now;
-                saveDB();
-
-                try {
-                    const rewards = calculateDailyRewards(guildId, u);
-                    const dmEmbed = new EmbedBuilder()
-                        .setColor('#FFD700')
-                        .setAuthor({ name: `🔔 NHẮC NHỞ ĐIỂM DANH • ${guild.name.toUpperCase()}`, iconURL: guild.iconURL() || undefined })
-                        .setTitle('🎁 ĐÃ ĐẾN GIỜ NHẬN QUÀ HẰNG NGÀY!')
-                        .setDescription(
-                            `Chào **${u.name}**, bạn chưa điểm danh hôm nay tại máy chủ **${guild.name}**!\n` +
-                            `Với danh hiệu **${rewards.tierTitle}** *(Boost x${rewards.totalResourceMult})*, phần quà đang chờ bạn gồm:\n\n` +
-                            `• **+${rewards.totalGold.toLocaleString()} 🪙 Vàng**\n` +
-                            `• **+${rewards.totalGem} 💎 Đá Quý**\n` +
-                            `• **+${rewards.totalExp} EXP**\n` +
-                            `• **+${rewards.totalPotion} 🧪 Bình Máu Đại** & **+${rewards.totalTicket} 🎟️ Vé Quay**\n\n` +
-                            `👉 Bấm ngay nút **🎁 Điểm Danh Nhận Quà Ngay** bên dưới để nhận lập tức!`
-                        )
-                        .setFooter({ text: 'Gõ /nhacnho trong server nếu bạn muốn tắt thông báo tin nhắn riêng này.' })
-                        .setTimestamp();
-
-                    const dmRow = new ActionRowBuilder().addComponents(
-                        new ButtonBuilder()
-                            .setCustomId(`dm_daily:${guildId}:${userId}`)
-                            .setLabel('🎁 Điểm Danh Nhận Quà Ngay')
-                            .setStyle(ButtonStyle.Success)
-                    );
-
-                    await member.user.send({ embeds: [dmEmbed], components: [dmRow] });
-                    await sleep(1200);
-                } catch (_) {}
-            }
+async function registerSlashCommands(applicationId) {
+    const rest = new REST({ version: '10', timeout: 30000, retries: 3 }).setToken(TOKEN);
+    for (let attempt = 1; attempt <= 2; attempt++) {
+        try {
+            await rest.put(Routes.applicationCommands(applicationId), { body: commands });
+            console.log('🚀 Đã đồng bộ Slash Commands v5.0 toàn cầu thành công!');
+            return;
+        } catch (err) {
+            console.error(`⚠️ Lần ${attempt} đồng bộ Slash Commands thất bại:`, err.message);
+            if (attempt < 2) await new Promise(r => setTimeout(r, 3000));
         }
     }
 }
 
-client.on('guildCreate', async guild => {
-    if (isGuildApproved(guild.id)) return;
-    console.log(`⚠️ Bot vừa được thêm vào server chưa duyệt: ${guild.name} (${guild.id})`);
+function startDailyReminderLoop() {
+    setInterval(async () => {
+        const approved = getApprovedGuilds();
+        const guildsData = getAllGuilds();
+        const now = Date.now();
+        const dayMs = 24 * 3600 * 1000;
 
-    if (OWNER_ID) {
-        try {
-            const owner = await client.users.fetch(OWNER_ID);
-            const alertEmbed = new EmbedBuilder()
-                .setColor('#FFA500')
-                .setTitle('🛡️ YÊU CẦU CẤP PHÉP SERVER MỚI')
-                .setDescription(
-                    `Bot vừa được thêm vào máy chủ: **${guild.name}**\n` +
-                    `• **Server ID:** \`${guild.id}\`\n` +
-                    `• **Số thành viên:** \`${guild.memberCount}\`\n\n` +
-                    `Hiện tại bot đang **KHÓA** mọi tính năng tại server này.\n` +
-                    `Bạn có thể trả lời ngay tại đây lệnh \`!duyet ${guild.id}\` hoặc gõ \`/duyetserver duyet\` trong server đó.`
-                )
-                .setTimestamp();
-            await owner.send({ embeds: [alertEmbed] });
-        } catch (_) {}
-    }
-});
+        for (const guildId of approved) {
+            const gData = guildsData[guildId];
+            if (!gData || !gData.users) continue;
+            const guild = client.guilds.cache.get(guildId);
+            if (!guild) continue;
+
+            for (const [userId, u] of Object.entries(gData.users)) {
+                if (u.dmRemind === false) continue;
+                if (now - (u.lastDaily || 0) < dayMs) continue;
+                if (now - (u.lastDailyRemind || 0) < dayMs) continue;
+
+                u.lastDailyRemind = now;
+                saveDB();
+
+                const userObj = await client.users.fetch(userId).catch(() => null);
+                if (!userObj) continue;
+
+                const embed = new EmbedBuilder()
+                    .setColor('#F1C40F')
+                    .setTitle('🎁 NHẮC NHỞ ĐIỂM DANH HẰNG NGÀY!')
+                    .setDescription(`Quà điểm danh tại máy chủ **${guild.name}** đã sẵn sàng!\nBấm nút bên dưới để nhận ngay **Vàng, Đá Quý và Vé Quay**.`);
+
+                const row = new ActionRowBuilder().addComponents(
+                    new ButtonBuilder()
+                        .setCustomId(`dm_daily:${guildId}:${userId}`)
+                        .setLabel('🎁 Điểm Danh Ngay')
+                        .setStyle(ButtonStyle.Success)
+                );
+
+                await userObj.send({ embeds: [embed], components: [row] }).catch(() => {});
+            }
+        }
+    }, 30 * 60 * 1000);
+}
 
 client.once('clientReady', async () => {
     console.log(`✅ Bot đã đăng nhập với tên: ${client.user.tag}`);
-    console.log(`🌍 Đang ở trong ${client.guilds.cache.size} máy chủ (Đã duyệt: ${getApprovedGuilds().length} server).`);
-
-    const rest = new REST({ version: '10' }).setToken(process.env.DISCORD_TOKEN);
-    try {
-        await rest.put(Routes.applicationCommands(process.env.CLIENT_ID), { body: slashCommands });
-        console.log('🚀 Đã đồng bộ Slash Commands v4.7 toàn cầu thành công!');
-    } catch (err) {
-        console.error('Lỗi đăng ký Slash Commands:', err);
-    }
-
-    setTimeout(checkAndSendDailyReminders, 30000);
-    setInterval(checkAndSendDailyReminders, 15 * 60 * 1000);
+    console.log(`🌐 Đang ở trong ${client.guilds.cache.size} máy chủ (Đã duyệt: ${getApprovedGuilds().length} server).`);
+    await registerSlashCommands(client.user.id);
+    startDailyReminderLoop();
 });
 
 client.on('interactionCreate', interaction => handleInteraction(interaction, client));
 client.on('messageCreate', message => handleMessage(message, client));
 
-process.on('unhandledRejection', err => {
-    console.error('Unhandled Promise Rejection:', err?.message || err);
-});
-
-function gracefulShutdown() {
-    saveDB();
+process.on('SIGINT', () => {
     cleanupAllQueues();
     process.exit(0);
-}
+});
 
-process.on('SIGINT', gracefulShutdown);
-process.on('SIGTERM', gracefulShutdown);
+process.on('SIGTERM', () => {
+    cleanupAllQueues();
+    process.exit(0);
+});
 
-client.login(process.env.DISCORD_TOKEN);
+client.login(TOKEN);

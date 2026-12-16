@@ -6,6 +6,7 @@ const {
     getElapsedSeconds,
     skipSong,
     seekSong,
+    toggleAutoplay,
     cleanupQueue,
     processQueue,
     createMusicControlButtons,
@@ -109,7 +110,7 @@ function createArenaChallenge(guildId, challengerMember, opponentMember, bet) {
 }
 
 function createPvpChallenge(guildId, challenger, opponent, bet) {
-    if (opponent.bot || opponent.id === challenger.id) {
+    if (opponent.user.bot || opponent.id === challenger.id) {
         return { content: '❌ Bạn không thể thách đấu chính mình hoặc Bot!' };
     }
     if (isNaN(bet) || bet < 20) return { content: '❌ Mức cược PvP tối thiểu là **20 🪙**!' };
@@ -248,6 +249,18 @@ async function handleInteraction(interaction, client) {
                 const query = interaction.options.getString('bai_hat');
                 await interaction.reply(`🔍 Đang tìm kiếm: **${query}**...`);
                 await playSong(interaction.guild, interaction.channel, voiceChannel, query, interaction.member);
+            } else if (commandName === 'autoplay') {
+                const queue = getQueue(interaction.guild.id);
+                if (!queue) return interaction.reply({ content: '❌ Hiện không có bài hát nào đang phát!', flags: EPH });
+                if (!interaction.member.voice.channel || interaction.member.voice.channel.id !== queue.voiceChannel.id) {
+                    return interaction.reply({ content: '🔊 Bạn phải ở cùng kênh thoại với bot!', flags: EPH });
+                }
+                const res = toggleAutoplay(interaction.guild.id);
+                await interaction.reply(
+                    res.autoplay
+                        ? '📻 **Đã BẬT Autoplay!** Bot sẽ tự tìm và phát tiếp bài hát liên quan khi hết hàng đợi.'
+                        : '⏹️ **Đã TẮT Autoplay!**'
+                );
             } else if (commandName === 'seek') {
                 const queue = getQueue(interaction.guild.id);
                 if (!queue) return interaction.reply({ content: '❌ Hiện không có bài hát nào đang phát!', flags: EPH });
@@ -319,7 +332,7 @@ async function handleInteraction(interaction, client) {
             } else if (commandName === 'xoa') {
                 const queue = getQueue(interaction.guild.id);
                 const idx = interaction.options.getInteger('vi_tri');
-                if (!queue || idx >= queue.songs.length) {
+                if (!queue || idx < 1 || idx >= queue.songs.length) {
                     return interaction.reply({ content: '⚠️ Không tìm thấy bài hát ở vị trí này trong danh sách chờ!', flags: EPH });
                 }
                 const [removed] = queue.songs.splice(idx, 1);
