@@ -20,18 +20,8 @@ const {
 
 const queues = new Map();
 
-const PRIMARY_EXTRACTOR_ARGS = 'youtube:player_client=mweb,web_safari,tv_embedded';
-const FALLBACK_EXTRACTOR_ARGS = 'youtube:player_client=web,mweb';
-
-const YTDLP_BASE_ARGS = [
-    '--extractor-args', PRIMARY_EXTRACTOR_ARGS,
-    '--format', 'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best',
-    '--force-ipv4',
-    '--geo-bypass',
-    '--no-check-certificates',
-    '--no-warnings',
-    '--quiet'
-];
+const PRIMARY_EXTRACTOR_ARGS = 'youtube:player_client=default,web_safari,mweb';
+const FALLBACK_EXTRACTOR_ARGS = 'youtube:player_client=web,tv_embedded';
 
 const AUDIO_FILTERS = {
     off: { label: '🎛️ EQ: Tắt', speed: 1.0, args: [] },
@@ -145,22 +135,17 @@ function runFetchTracksOnce(query, customSearchPrefix = 'ytsearch1', useFallback
         const isPlaylistUrl = isUrl && /[?&]list=/i.test(query) && !/[?&]v=/i.test(query);
         const searchArg = isUrl ? query : `${customSearchPrefix}:${query}`;
 
-        const args = useFallback
-            ? [
-                searchArg,
-                '--extractor-args', FALLBACK_EXTRACTOR_ARGS,
-                '--force-ipv4',
-                '--geo-bypass',
-                '--no-check-certificates',
-                '--no-warnings',
-                '--quiet',
-                '--dump-single-json'
-            ]
-            : [
-                searchArg,
-                ...YTDLP_BASE_ARGS,
-                '--dump-single-json'
-            ];
+        const args = [
+            searchArg,
+            '--extractor-args', useFallback ? FALLBACK_EXTRACTOR_ARGS : PRIMARY_EXTRACTOR_ARGS,
+            '--skip-download',
+            '--force-ipv4',
+            '--geo-bypass',
+            '--no-check-certificates',
+            '--no-warnings',
+            '--quiet',
+            '--dump-single-json'
+        ];
 
         if (isPlaylistUrl || customSearchPrefix !== 'ytsearch1') {
             args.push('--flat-playlist', '--playlist-end', '15');
@@ -233,7 +218,12 @@ async function fetchTracks(query, customSearchPrefix = 'ytsearch1') {
         return await runFetchTracksOnce(query, customSearchPrefix, false);
     } catch (err) {
         const msg = String(err?.message || '');
-        if (msg.includes('No player URL available') || msg.includes('403') || msg.includes('Timeout')) {
+        if (
+            msg.includes('No player URL available') ||
+            msg.includes('Requested format is not available') ||
+            msg.includes('403') ||
+            msg.includes('Timeout')
+        ) {
             return runFetchTracksOnce(query, customSearchPrefix, true);
         }
         throw err;
@@ -306,7 +296,7 @@ function createNowPlayingEmbed(song, queue) {
 
     const embed = new EmbedBuilder()
         .setColor('#FF007F')
-        .setAuthor({ name: `🎶 TRÌNH PHÁT NHẠC PRO v6.2 • ${statusText}` })
+        .setAuthor({ name: `🎶 TRÌNH PHÁT NHẠC PRO v6.3 • ${statusText}` })
         .setTitle((song.title || 'Bài hát').slice(0, 250))
         .setURL(song.url)
         .setDescription(`${timeline}`)
@@ -597,7 +587,7 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
         const ytProcess = spawn('yt-dlp', [
             song.url,
             '--extractor-args', clientSelector,
-            '--format', 'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best',
+            '--format', 'ba/b',
             '-o', '-',
             '--no-part',
             '--force-ipv4',
