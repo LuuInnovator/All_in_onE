@@ -21,19 +21,23 @@ function renderLobbyPayload(room) {
     const row = new ActionRowBuilder().addComponents(
         new ButtonBuilder()
             .setCustomId('mg_rr_join')
-            .setLabel(`🎟️ Tham Gia (${room.bet.toLocaleString()} Vàng)`)
+            .setLabel(`🎟️ Tham Gia (${room.bet.toLocaleString()})`)
             .setStyle(ButtonStyle.Primary)
             .setDisabled(room.players.length >= 5),
         new ButtonBuilder()
             .setCustomId('mg_rr_start')
-            .setLabel('▶️ Bắt Đầu (2+ người)')
+            .setLabel('▶️ Bắt Đầu (2+)')
             .setStyle(ButtonStyle.Success)
             .setDisabled(room.players.length < 2),
         new ButtonBuilder()
             .setCustomId('mg_rr_bot')
-            .setLabel('🤖 Đấu Với Bot (1v1)')
+            .setLabel('🤖 Đấu Bot (1v1)')
             .setStyle(ButtonStyle.Danger)
-            .setDisabled(room.players.length !== 1)
+            .setDisabled(room.players.length !== 1),
+        new ButtonBuilder()
+            .setCustomId('mg_rr_cancel')
+            .setLabel('🏳️ Hủy Bàn')
+            .setStyle(ButtonStyle.Secondary)
     );
 
     return { embeds: [embed], components: [row] };
@@ -194,6 +198,24 @@ async function handleRouletteButton(interaction) {
     const room = activeRooms.get(interaction.channelId);
     if (!room) {
         await interaction.reply({ content: '⌛ Bàn Cò Quay này đã kết thúc!', ephemeral: true }).catch(() => {});
+        return true;
+    }
+
+    if (id === 'mg_rr_cancel') {
+        if (room.state !== 'lobby' || interaction.user.id !== room.hostId) {
+            await interaction.reply({ content: '⚠️ Chỉ chủ bàn mới có thể hủy phòng chờ!', ephemeral: true }).catch(() => {});
+            return true;
+        }
+        if (room.timer) clearTimeout(room.timer);
+        activeRooms.delete(interaction.channelId);
+        for (const p of room.players) {
+            if (!p.isBot) rewardPlayer(room.guildId, p.userId, p.username, { gold: room.bet, exp: 0 });
+        }
+        await interaction.update({
+            content: `🏳️ Chủ bàn <@${room.hostId}> đã đóng bàn Cò Quay và hoàn lại **${room.bet.toLocaleString()} Vàng** cho người tham gia.`,
+            embeds: [],
+            components: []
+        }).catch(() => {});
         return true;
     }
 

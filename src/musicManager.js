@@ -87,7 +87,6 @@ async function jumpToSong(guildId, indexOneBased) {
     const [targetSong] = queue.songs.splice(idx, 1);
     queue.songs[0] = targetSong;
 
-    // Bảo toàn bài đang nghe dở nếu đang bật Lặp toàn bộ hàng đợi
     if (queue.loop === 'queue' && previousSong) {
         queue.songs.push(previousSong);
     }
@@ -221,8 +220,19 @@ function skipSong(guildId) {
     if (!queue) return { error: '❌ Hiện không có bài hát nào đang phát!' };
     if (queue.isProcessing) return { error: '⏳ Bot đang chuyển bài, vui lòng chờ giây lát!' };
 
-    queue.skipping = true;
     killProcesses(queue);
+
+    if (queue.player.state.status === AudioPlayerStatus.Idle) {
+        queue.songs.shift();
+        if (queue.songs.length > 0) {
+            processQueue(guildId, null).catch(() => {});
+        } else if (!queue.stay247) {
+            cleanupQueue(guildId);
+        }
+        return { ok: true };
+    }
+
+    queue.skipping = true;
     queue.player.stop();
     return { ok: true };
 }
@@ -750,7 +760,6 @@ async function handleMusicExtraInteraction(interaction) {
         return true;
     }
 
-    // Yêu cầu phải ở chung kênh thoại với bot mới được chỉnh hàng đợi / 24-7 / hẹn giờ
     const memberVoiceId = interaction.member?.voice?.channelId;
     if (!memberVoiceId || memberVoiceId !== queue.voiceChannel.id) {
         await interaction.reply({

@@ -14,8 +14,20 @@ const WORD_BANK = [
     { hint: 'Bộ bài 5 lá tổng điểm không quá 21 trong Xì Dách', options: ['NGŨ LINH', 'XÌ BÀNG', 'XÌ DÁCH', 'QUẮC BÀI'], answer: 0 },
     { hint: 'Ca khúc nổi tiếng của Phan Mạnh Quỳnh về tuổi học trò', options: ['CÓ CHÀNG TRAI VIẾT LÊN CÂY', 'VỢ NGƯỜI TA', 'TỪ ĐÓ', 'NHẠT'], answer: 0 },
     { hint: 'Bản nhạc của Đen Vâu kết hợp cùng JustaTee dịp Tết', options: ['ĐI VỀ NHÀ', 'MANG TIỀN VỀ CHO MẸ', 'LỐI NHỎ', 'BÀI NÀY CHILL PHẾT'], answer: 0 },
-    { hint: 'Dòng nhạc nhẹ nhàng, thư giãn thường nghe khi học bài', options: ['LO-FI CHILL', 'VINAHouse', 'HARDSTYLE', 'HEAVY METAL'], answer: 0 },
-    { hint: 'Tính năng tự nối bài hát liên quan khi hết hàng đợi', options: ['AUTOPLAY', 'SHUFFLE', 'LOOP QUEUE', 'SEEK'], answer: 0 }
+    { hint: 'Dòng nhạc nhẹ nhàng, thư giãn thường nghe khi học bài', options: ['LO-FI CHILL', 'VINAHOUSE', 'HARDSTYLE', 'HEAVY METAL'], answer: 0 },
+    { hint: 'Tính năng tự nối bài hát liên quan khi hết hàng đợi', options: ['AUTOPLAY', 'SHUFFLE', 'LOOP QUEUE', 'SEEK'], answer: 0 },
+    { hint: 'Hiệu ứng làm chậm tốc độ và trầm ấm giai điệu', options: ['VAPORWAVE', 'NIGHTCORE', 'BASSBOOST', 'VOCAL'], answer: 0 },
+    { hint: 'Hai lá Át đầu tiên trong Xì Dách gọi là gì?', options: ['XÌ BÀNG', 'XÌ DÁCH', 'NGŨ LINH', 'BÙ ĐIỂM'], answer: 0 },
+    { hint: 'Tổ chức bang hội của các nhạc công trong bot', options: ['BAN NHẠC', 'TÔNG MÔN', 'GIA TỘC', 'LIÊN MINH'], answer: 0 },
+    { hint: 'Bản hit gắn liền với tên tuổi Hà Anh Tuấn vào tháng 4', options: ['THÁNG TƯ LÀ LỜI NÓI DỐI CỦA EM', 'XUÂN THÌ', 'TÁI BÚT ANH YÊU EM', 'CẢ MỘT TRỜI THƯƠNG NHỚ'], answer: 0 },
+    { hint: 'Ca khúc “Nàng Thơ” do nam ca sĩ nào thể hiện?', options: ['HOÀNG DŨNG', 'ANH TÚ', 'TRUNG QUÂN', 'BÙI ANH TUẤN'], answer: 0 },
+    { hint: 'Dòng nhạc điện tử sôi động đặc trưng của Việt Nam', options: ['VINAHOUSE', 'ACOUSTIC', 'JAZZ', 'CLASSICAL'], answer: 0 },
+    { hint: 'Bản hit debut đình đám của MONO năm 2022', options: ['WAITING FOR YOU', 'EM LÀ', 'CHĂM HOA', 'ĐI TÌM TÌNH YÊU'], answer: 0 },
+    { hint: 'Con quái vật khổng lồ cả server cùng hợp sức đánh bại', options: ['WORLD BOSS', 'TIỂU YÊU', 'HỘ VỆ', 'LINH THÚ'], answer: 0 },
+    { hint: '3 viên xúc xắc ra cùng một mặt trong Tài Xỉu gọi là gì?', options: ['TAM HOA', 'TỨ QUÝ', 'ĐÔI THÔNG', 'SẢNH RỒNG'], answer: 0 },
+    { hint: 'Chế độ giữ bot đứng yên trong kênh thoại không thoát', options: ['TREO 24/7', 'AUTOPLAY', 'SHUFFLE', 'SLEEP TIMER'], answer: 0 },
+    { hint: 'Bản hit “Bùa Yêu” của nữ ca sĩ nào?', options: ['BÍCH PHƯƠNG', 'MỸ TÂM', 'TÓC TIÊN', 'HƯƠNG TRÀM'], answer: 0 },
+    { hint: 'Bộ lọc tăng cường dải âm trầm cực mạnh', options: ['SUPER BASS', 'VOCAL CLEAR', 'LO-FI', 'SLOWED'], answer: 0 }
 ];
 
 function scrambleText(text) {
@@ -36,7 +48,6 @@ function prepareWordScrambleGame(channelId) {
     const correctText = item.options[item.answer];
     const scrambled = scrambleText(correctText);
 
-    // Xáo trộn vị trí 4 đáp án
     const indexed = item.options.map((text, idx) => ({ text, isCorrect: idx === item.answer }));
     for (let i = indexed.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));

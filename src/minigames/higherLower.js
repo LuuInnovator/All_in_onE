@@ -87,6 +87,10 @@ function renderHiLoPayload(game, status = 'playing', note = '') {
 
 function startHigherLowerGame(interaction, betAmount = 200) {
     cleanupExpiredHiLo();
+    if (activeHiLo.has(interaction.user.id)) {
+        return { error: '⚠️ Bạn đang có một ván Cao Hay Thấp chưa kết thúc! Hãy đoán tiếp hoặc bấm Thu Tiền trước.' };
+    }
+
     const cleanBet = Math.max(50, Math.min(50000, Math.floor(Number(betAmount) || 200)));
     const spend = spendGold(interaction.guildId, interaction.user.id, interaction.user.username, cleanBet);
     if (!spend.ok) {

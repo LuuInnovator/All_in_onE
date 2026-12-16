@@ -243,6 +243,10 @@ function settleGame(game) {
 
 function startBlackjackGame(interaction, betAmount = 200) {
     cleanupExpiredGames();
+    if (activeGames.has(interaction.user.id)) {
+        return { error: '⚠️ Bạn đang có một ván Xì Dách chưa kết thúc! Hãy bấm Dừng hoặc Rút nốt ván đó trước.' };
+    }
+
     const cleanBet = Math.max(50, Math.min(50000, Math.floor(Number(betAmount) || 200)));
     const spend = spendGold(interaction.guildId, interaction.user.id, interaction.user.username, cleanBet);
     if (!spend.ok) {

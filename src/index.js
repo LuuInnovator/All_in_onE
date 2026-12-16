@@ -244,7 +244,7 @@ async function registerSlashCommands(applicationId) {
     for (let attempt = 1; attempt <= 2; attempt++) {
         try {
             await rest.put(Routes.applicationCommands(applicationId), { body: commands });
-            console.log('🚀 Đã đồng bộ Slash Commands v7.6 toàn cầu thành công!');
+            console.log('🚀 Đã đồng bộ Slash Commands v7.7 toàn cầu thành công!');
             return;
         } catch (err) {
             console.error(`⚠️ Lần ${attempt} đồng bộ Slash Commands thất bại:`, err.message);
@@ -278,7 +278,7 @@ function startDailyReminderLoop() {
                     if (now - (u.lastDaily || 0) < dayMs) continue;
                     if (now - (u.lastDailyRemind || 0) < dayMs) continue;
 
-                    const member = await guild.members.fetch(userId).catch(() => null);
+                    const member = guild.members.cache.get(userId) || await guild.members.fetch(userId).catch(() => null);
                     if (!member) continue;
 
                     u.lastDailyRemind = now;

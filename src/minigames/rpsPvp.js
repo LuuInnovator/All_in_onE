@@ -64,7 +64,7 @@ function renderChallengeInvite(match) {
             .setStyle(ButtonStyle.Success),
         new ButtonBuilder()
             .setCustomId(`mg_pvp_decline_${match.id}`)
-            .setLabel('🏳️ Từ Chối')
+            .setLabel('🏳️ Từ Chối / Hủy Kèo')
             .setStyle(ButtonStyle.Danger)
     );
 
@@ -174,7 +174,8 @@ async function handlePvpInteraction(interaction) {
         if (res.error) {
             await interaction.reply({ content: res.error, ephemeral: true }).catch(() => {});
         } else {
-            await interaction.update(res.payload).then(() => res.commit(data => interaction.editReply(data))).catch(() => {});
+            const msg = await interaction.update({ ...res.payload, fetchReply: true }).catch(() => null);
+            res.commit(data => (msg ? msg.edit(data) : interaction.editReply(data)));
         }
         return true;
     }

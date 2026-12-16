@@ -38,7 +38,7 @@ const minigameCommandData = new SlashCommandBuilder()
     .addIntegerOption(opt =>
         opt.setName('cuoc')
             .setDescription('Số Vàng đặt cược (mặc định 200 Vàng)')
-            .setMinValue(10)
+            .setMinValue(20)
             .setMaxValue(50000)
             .setRequired(false)
     );
@@ -155,8 +155,8 @@ async function handleMinigameCommand(interaction) {
         const tien = interaction.options.getInteger('tien_cuoc');
         const res = createPvpChallenge(interaction.guildId, interaction.user, doiThu, tien);
         if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
-        await interaction.reply(res.payload);
-        res.commit(data => interaction.editReply(data));
+        const msg = await interaction.reply({ ...res.payload, fetchReply: true });
+        res.commit(data => msg.edit(data));
         return;
     }
 
@@ -166,24 +166,24 @@ async function handleMinigameCommand(interaction) {
     if (choice === 'quiz') {
         const res = prepareGuessSongGame(interaction.channelId);
         if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
-        await interaction.reply(res.payload);
-        res.commit(data => interaction.editReply(data));
+        const msg = await interaction.reply({ ...res.payload, fetchReply: true });
+        res.commit(data => msg.edit(data));
         return;
     }
 
     if (choice === 'word') {
         const res = prepareWordScrambleGame(interaction.channelId);
         if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
-        await interaction.reply(res.payload);
-        res.commit(data => interaction.editReply(data));
+        const msg = await interaction.reply({ ...res.payload, fetchReply: true });
+        res.commit(data => msg.edit(data));
         return;
     }
 
     if (choice === 'roulette') {
         const res = prepareRouletteLobby(interaction, bet);
         if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
-        await interaction.reply(res.payload);
-        res.commit(data => interaction.editReply(data));
+        const msg = await interaction.reply({ ...res.payload, fetchReply: true });
+        res.commit(data => msg.edit(data));
         return;
     }
 
@@ -214,7 +214,6 @@ async function handleMinigameMessage(message) {
     if (!message || message.author?.bot || !message.guild) return false;
     const content = String(message.content || '').trim();
 
-    // 1. !taixiu / !tx
     const txMatch = content.match(/^!(?:taixiu|tx)(?:\s+(tai|xiu|tài|xỉu))?(?:\s+(\d+))?$/i);
     if (txMatch) {
         const rawSide = (txMatch[1] || '').toLowerCase();
@@ -230,7 +229,6 @@ async function handleMinigameMessage(message) {
         return true;
     }
 
-    // 2. !baucua / !bc
     const bcMatch = content.match(/^!(?:baucua|bc)(?:\s+(\S+))?(?:\s+(\d+))?$/i);
     if (bcMatch) {
         const rawMascot = bcMatch[1] || '';
@@ -246,7 +244,6 @@ async function handleMinigameMessage(message) {
         return true;
     }
 
-    // 3. !pvp / !ott @user [tiền]
     const pvpMatch = content.match(/^!(?:pvp|ott)(?:\s+<@!?(\d+)>)?(?:\s+(\d+))?$/i);
     if (pvpMatch) {
         const targetUser = message.mentions?.users?.first();
@@ -265,7 +262,6 @@ async function handleMinigameMessage(message) {
         return true;
     }
 
-    // 4. !minigame / !mg / !game
     const match = content.match(/^!(?:minigame|game|mg)(?:\s+(\S+))?(?:\s+(\d+))?$/i);
     if (!match) return false;
 
@@ -386,7 +382,8 @@ async function handleMinigameInteraction(interaction) {
         if (res.error) {
             await interaction.reply({ content: res.error, ephemeral: true }).catch(() => {});
         } else {
-            await interaction.update(res.payload).then(() => res.commit(data => interaction.editReply(data))).catch(() => {});
+            const msg = await interaction.update({ ...res.payload, fetchReply: true }).catch(() => null);
+            res.commit(data => (msg ? msg.edit(data) : interaction.editReply(data)));
         }
         return true;
     }
@@ -396,7 +393,8 @@ async function handleMinigameInteraction(interaction) {
         if (res.error) {
             await interaction.reply({ content: res.error, ephemeral: true }).catch(() => {});
         } else {
-            await interaction.update(res.payload).then(() => res.commit(data => interaction.editReply(data))).catch(() => {});
+            const msg = await interaction.update({ ...res.payload, fetchReply: true }).catch(() => null);
+            res.commit(data => (msg ? msg.edit(data) : interaction.editReply(data)));
         }
         return true;
     }
@@ -440,7 +438,8 @@ async function handleMinigameInteraction(interaction) {
         if (res.error) {
             await interaction.reply({ content: res.error, ephemeral: true }).catch(() => {});
         } else {
-            await interaction.update(res.payload).then(() => res.commit(data => interaction.editReply(data))).catch(() => {});
+            const msg = await interaction.update({ ...res.payload, fetchReply: true }).catch(() => null);
+            res.commit(data => (msg ? msg.edit(data) : interaction.editReply(data)));
         }
         return true;
     }

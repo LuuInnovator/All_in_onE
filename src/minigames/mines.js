@@ -111,8 +111,8 @@ function renderMinesPayload(game, status = 'playing', boomTile = -1, resultSumma
                     .setStyle(ButtonStyle.Primary)
                     .setDisabled(game.revealed.size === 0),
                 new ButtonBuilder()
-                    .setCustomId(`mg_hub_home_${game.bet}`)
-                    .setLabel('🏳️ Thoát')
+                    .setCustomId('mg_mine_abort')
+                    .setLabel('🏳️ Hủy bàn (Hoàn Vàng)')
                     .setStyle(ButtonStyle.Secondary)
                     .setDisabled(game.revealed.size > 0)
             )
@@ -124,6 +124,10 @@ function renderMinesPayload(game, status = 'playing', boomTile = -1, resultSumma
 
 function startMinesGame(interaction, betAmount = 200) {
     cleanupExpiredMines();
+    if (activeMines.has(interaction.user.id)) {
+        return { error: '⚠️ Bạn đang có một bàn Dò Mìn chưa kết thúc! Hãy mở tiếp hoặc bấm Thu Tiền trước.' };
+    }
+
     const cleanBet = Math.max(50, Math.min(50000, Math.floor(Number(betAmount) || 200)));
     const spend = spendGold(interaction.guildId, interaction.user.id, interaction.user.username, cleanBet);
     if (!spend.ok) {
@@ -164,6 +168,21 @@ async function handleMinesButton(interaction) {
     const game = activeMines.get(interaction.user.id);
     if (!game) {
         await interaction.reply({ content: '⚠️ Bàn dò mìn này không phải của bạn hoặc đã kết thúc!', ephemeral: true }).catch(() => {});
+        return true;
+    }
+
+    if (id === 'mg_mine_abort') {
+        if (game.revealed.size > 0) {
+            await interaction.reply({ content: '⚠️ Bạn đã mở ô rồi, hãy bấm Thu Tiền!', ephemeral: true }).catch(() => {});
+            return true;
+        }
+        activeMines.delete(interaction.user.id);
+        const { user } = rewardPlayer(game.guildId, game.userId, game.username, { gold: game.bet, exp: 0 });
+        await interaction.update({
+            content: `🏳️ Đã hủy bàn Dò Mìn và hoàn lại **${game.bet.toLocaleString()} Vàng** (Số dư: **${user.gold.toLocaleString()} Vàng**).`,
+            embeds: [],
+            components: []
+        }).catch(() => {});
         return true;
     }
 
