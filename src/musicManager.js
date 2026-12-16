@@ -23,8 +23,8 @@ const {
 const queues = new Map();
 
 const COOKIES_PATH = path.resolve(process.cwd(), 'cookies.txt');
-const PRIMARY_EXTRACTOR_ARGS = 'youtube:player_client=default,web_safari,mweb';
-const FALLBACK_EXTRACTOR_ARGS = 'youtube:player_client=mweb,ios';
+const YOUTUBE_PRIMARY_ARGS = 'youtube:player_client=default,web_safari,mweb';
+const YOUTUBE_FALLBACK_ARGS = 'youtube:player_client=mweb,ios';
 
 const AUDIO_FILTERS = {
     off: { label: '🎛️ EQ: Tắt', speed: 1.0, args: [] },
@@ -39,6 +39,25 @@ function getCookieArgs() {
         return ['--cookies', COOKIES_PATH];
     }
     return [];
+}
+
+function detectSourceType(url = '', query = '') {
+    const target = String(url || query || '').toLowerCase();
+    if (target.includes('soundcloud.com') || target.startsWith('scsearch')) return 'SoundCloud';
+    if (target.includes('youtube.com') || target.includes('youtu.be') || target.startsWith('ytsearch')) return 'YouTube';
+    return /^https?:\/\//i.test(target) ? 'Direct' : 'YouTube';
+}
+
+function isYoutubeBotBlockedError(err) {
+    const msg = String(err?.message || '');
+    return (
+        msg.includes("Sign in to confirm you're not a bot") ||
+        msg.includes('No player URL available') ||
+        msg.includes('Requested format is not available') ||
+        msg.includes('HTTP Error 403') ||
+        msg.includes('403') ||
+        msg.includes('Timeout')
+    );
 }
 
 function getQueue(guildId) {
@@ -139,16 +158,19 @@ function buildTimelineBar(elapsedSec, totalSec) {
     return `${bar} \`${formatDuration(clamped)} / ${formatDuration(totalSec)}\``;
 }
 
-function runFetchTracksOnce(query, customSearchPrefix = 'ytsearch1', useFallback = false) {
+function runFetchTracksOnce(query, customSearchPrefix = 'ytsearch1', useFallbackClient = false) {
     return new Promise((resolve, reject) => {
         const isUrl = /^https?:\/\//i.test(query);
+        const isSoundCloudUrl = isUrl && /soundcloud\.com/i.test(query);
+        const isYoutubeUrl = isUrl && /youtube\.com|youtu\.be/i.test(query);
         const isPlaylistUrl = isUrl && /[?&]list=/i.test(query) && !/[?&]v=/i.test(query);
-        const searchArg = isUrl ? query : `${customSearchPrefix}:${query}`;
+
+        const searchArg = isUrl
+            ? query
+            : (customSearchPrefix ? `${customSearchPrefix}:${query}` : query);
 
         const args = [
             searchArg,
-            ...getCookieArgs(),
-            '--extractor-args', useFallback ? FALLBACK_EXTRACTOR_ARGS : PRIMARY_EXTRACTOR_ARGS,
             '--skip-download',
             '--force-ipv4',
             '--geo-bypass',
@@ -158,7 +180,12 @@ function runFetchTracksOnce(query, customSearchPrefix = 'ytsearch1', useFallback
             '--dump-single-json'
         ];
 
-        if (isPlaylistUrl || customSearchPrefix !== 'ytsearch1') {
+        if (isYoutubeUrl || (!isUrl && String(customSearchPrefix).startsWith('ytsearch'))) {
+            args.splice(1, 0, ...getCookieArgs());
+            args.push('--extractor-args', useFallbackClient ? YOUTUBE_FALLBACK_ARGS : YOUTUBE_PRIMARY_ARGS);
+        }
+
+        if (isPlaylistUrl || (customSearchPrefix && !String(customSearchPrefix).endsWith('1'))) {
             args.push('--flat-playlist', '--playlist-end', '15');
         } else {
             args.push('--no-playlist');
@@ -173,7 +200,7 @@ function runFetchTracksOnce(query, customSearchPrefix = 'ytsearch1', useFallback
             if (!settled) {
                 settled = true;
                 try { ytdlp.kill('SIGKILL'); } catch (_) {}
-                reject(new Error('Quá thời gian tìm kiếm YouTube (Timeout)'));
+                reject(new Error('Quá thời gian tìm kiếm nhạc (Timeout)'));
             }
         }, 20000);
 
@@ -194,25 +221,37 @@ function runFetchTracksOnce(query, customSearchPrefix = 'ytsearch1', useFallback
             if (code !== 0 || !stdout.trim()) return reject(new Error(stderr || 'Không tìm thấy bài hát'));
             try {
                 const parsed = JSON.parse(stdout);
+                const sourceName = isSoundCloudUrl
+                    ? 'SoundCloud'
+                    : (isYoutubeUrl ? 'YouTube' : detectSourceType(parsed.webpage_url || parsed.url, searchArg));
+
                 if (Array.isArray(parsed.entries)) {
                     const tracks = parsed.entries
                         .filter(Boolean)
                         .slice(0, 15)
-                        .map(v => ({
-                            title: v.title || 'Không rõ tên bài hát',
-                            url: v.webpage_url || (v.id ? `https://www.youtube.com/watch?v=${v.id}` : v.url),
-                            durationSeconds: Number(v.duration) || 0,
-                            duration: formatDuration(v.duration),
-                            thumbnail: v.thumbnail || (Array.isArray(v.thumbnails) && v.thumbnails[0]?.url ? v.thumbnails[0].url : '')
-                        }))
+                        .map(v => {
+                            const trackUrl = v.webpage_url || v.url || (v.id && String(customSearchPrefix).startsWith('ytsearch')
+                                ? `https://www.youtube.com/watch?v=${v.id}`
+                                : '');
+                            return {
+                                title: v.title || 'Không rõ tên bài hát',
+                                url: trackUrl,
+                                source: detectSourceType(trackUrl, searchArg),
+                                durationSeconds: Number(v.duration) || 0,
+                                duration: formatDuration(v.duration),
+                                thumbnail: v.thumbnail || (Array.isArray(v.thumbnails) && v.thumbnails[0]?.url ? v.thumbnails[0].url : '')
+                            };
+                        })
                         .filter(t => Boolean(t.url));
                     if (!tracks.length) return reject(new Error('Danh sách trống'));
                     return resolve(tracks);
                 }
 
+                const singleUrl = parsed.webpage_url || parsed.url || query;
                 resolve([{
                     title: parsed.title || 'Không rõ tên bài hát',
-                    url: parsed.webpage_url || parsed.url,
+                    url: singleUrl,
+                    source: sourceName,
                     durationSeconds: Number(parsed.duration) || 0,
                     duration: formatDuration(parsed.duration),
                     thumbnail: parsed.thumbnail || ''
@@ -224,18 +263,34 @@ function runFetchTracksOnce(query, customSearchPrefix = 'ytsearch1', useFallback
     });
 }
 
-async function fetchTracks(query, customSearchPrefix = 'ytsearch1') {
+async function fetchTracks(query, customSearchPrefix = null) {
+    const isUrl = /^https?:\/\//i.test(query);
+
+    // Nếu người dùng nhập từ khóa thông thường: thử YouTube trước, lỗi bot/403 thì tự chuyển sang SoundCloud
+    if (!isUrl && !customSearchPrefix) {
+        try {
+            return await runFetchTracksOnce(query, 'ytsearch1', false);
+        } catch (err) {
+            if (isYoutubeBotBlockedError(err)) {
+                return runFetchTracksOnce(query, 'scsearch1', false);
+            }
+            throw err;
+        }
+    }
+
+    const prefix = customSearchPrefix || 'ytsearch1';
     try {
-        return await runFetchTracksOnce(query, customSearchPrefix, false);
+        return await runFetchTracksOnce(query, prefix, false);
     } catch (err) {
-        const msg = String(err?.message || '');
-        if (
-            msg.includes('No player URL available') ||
-            msg.includes('Requested format is not available') ||
-            msg.includes('403') ||
-            msg.includes('Timeout')
-        ) {
-            return runFetchTracksOnce(query, customSearchPrefix, true);
+        if (isYoutubeBotBlockedError(err)) {
+            try {
+                return await runFetchTracksOnce(query, prefix, true);
+            } catch (_) {
+                if (!isUrl) {
+                    const scPrefix = String(prefix).startsWith('ytsearch8') ? 'scsearch8' : 'scsearch1';
+                    return runFetchTracksOnce(query, scPrefix, false);
+                }
+            }
         }
         throw err;
     }
@@ -303,11 +358,12 @@ function createNowPlayingEmbed(song, queue) {
     const elapsedSec = getElapsedSeconds(queue);
     const displayElapsed = song.durationSeconds > 0 ? Math.min(elapsedSec, song.durationSeconds) : elapsedSec;
     const statusText = queue.isPaused ? '⏸️ Tạm dừng' : '▶️ Đang phát';
+    const sourceTag = song.source || detectSourceType(song.url);
     const timeline = buildTimelineBar(displayElapsed, song.durationSeconds);
 
     const embed = new EmbedBuilder()
         .setColor('#FF007F')
-        .setAuthor({ name: `🎶 TRÌNH PHÁT NHẠC PRO v6.4 • ${statusText}` })
+        .setAuthor({ name: `🎶 TRÌNH PHÁT NHẠC PRO v6.5 (${sourceTag}) • ${statusText}` })
         .setTitle((song.title || 'Bài hát').slice(0, 250))
         .setURL(song.url)
         .setDescription(`${timeline}`)
@@ -316,7 +372,7 @@ function createNowPlayingEmbed(song, queue) {
             { name: '👤 Yêu cầu bởi', value: `<@${song.requesterId}>`, inline: true },
             { name: '🔊 Âm lượng / EQ / Auto', value: `\`${Math.round(queue.volume * 100)}%\` | \`${queue.filter.toUpperCase()}\` | \`${queue.autoplay ? 'AUTO ON' : 'AUTO OFF'}\``, inline: true }
         )
-        .setFooter({ text: '💡 /seek để tua • /filter chỉnh EQ • /autoplay tự nối nhạc' })
+        .setFooter({ text: `🎧 Nguồn: ${sourceTag} • /seek để tua • /filter chỉnh EQ` })
         .setTimestamp();
 
     if (song.thumbnail) embed.setThumbnail(song.thumbnail);
@@ -347,6 +403,7 @@ async function enqueuePrebuiltSongs(guild, textChannel, voiceChannel, songList, 
     if (!Array.isArray(songList) || !songList.length) return;
     const formatted = songList.map(s => ({
         ...s,
+        source: s.source || detectSourceType(s.url),
         requesterId: member.id,
         retryCount: 0
     }));
@@ -494,14 +551,15 @@ async function startNewQueue(guild, textChannel, voiceChannel, initialSongs) {
 
         if (currentQueue.songs.length === 0 && currentQueue.autoplay && finishedSong) {
             try {
-                const candidates = await fetchTracks(`${finishedSong.title} audio`, 'ytsearch8');
+                const autoPrefix = finishedSong.source === 'SoundCloud' ? 'scsearch8' : 'ytsearch8';
+                const candidates = await fetchTracks(`${finishedSong.title} audio`, autoPrefix);
                 const unseen = candidates.filter(c => !currentQueue.playedHistory.includes(c.url));
                 const pool = unseen.length ? unseen : candidates.filter(c => c.url !== finishedSong.url);
                 const nextAuto = pool.length ? pool[Math.floor(Math.random() * Math.min(3, pool.length))] : null;
                 if (nextAuto) {
                     nextAuto.requesterId = finishedSong.requesterId;
                     currentQueue.songs.push(nextAuto);
-                    textChannel.send(`📻 **Autoplay:** Tự động nối bài **[${nextAuto.title}](${nextAuto.url})**`).catch(() => {});
+                    textChannel.send(`📻 **Autoplay (${nextAuto.source || 'Nhạc'}):** Tự động nối bài **[${nextAuto.title}](${nextAuto.url})**`).catch(() => {});
                 }
             } catch (_) {}
         }
@@ -545,14 +603,14 @@ async function playSong(guild, textChannel, voiceChannel, query, member) {
         tracks = rawTracks.map(t => ({ ...t, requesterId: member.id, retryCount: 0 }));
     } catch (err) {
         console.error('Lỗi tìm nhạc:', err.message);
-        return textChannel.send('❌ Không tìm thấy bài hát hoặc YouTube tạm chặn kết nối. Hãy thử từ khóa khác!');
+        return textChannel.send('❌ Không tìm thấy bài hát trên YouTube/SoundCloud. Hãy thử từ khóa khác hoặc dán link SoundCloud!');
     }
 
     let queue = queues.get(guild.id);
 
     if (!queue) {
         if (tracks.length > 1) {
-            textChannel.send(`📑 Đã nạp **${tracks.length} bài hát** từ Playlist YouTube vào hàng đợi!`);
+            textChannel.send(`📑 Đã nạp **${tracks.length} bài hát** vào hàng đợi!`);
         }
         await startNewQueue(guild, textChannel, voiceChannel, tracks);
     } else {
@@ -561,12 +619,12 @@ async function playSong(guild, textChannel, voiceChannel, query, member) {
             const songInfo = tracks[0];
             const addedEmbed = new EmbedBuilder()
                 .setColor('#00E5FF')
-                .setDescription(`✅ Đã thêm **[${songInfo.title}](${songInfo.url})** (\`${songInfo.duration}\`) vào hàng đợi vị trí **#${queue.songs.length}**!`);
+                .setDescription(`✅ Đã thêm **[${songInfo.title}](${songInfo.url})** (\`${songInfo.duration}\` • \`${songInfo.source || 'Nhạc'}\`) vào hàng đợi vị trí **#${queue.songs.length}**!`);
             textChannel.send({ embeds: [addedEmbed] });
         } else {
             const addedEmbed = new EmbedBuilder()
                 .setColor('#00E5FF')
-                .setDescription(`📑 Đã thêm **${tracks.length} bài hát** từ Playlist vào hàng đợi (Tổng: **${queue.songs.length} bài**)!`);
+                .setDescription(`📑 Đã thêm **${tracks.length} bài hát** vào hàng đợi (Tổng: **${queue.songs.length} bài**)!`);
             textChannel.send({ embeds: [addedEmbed] });
         }
     }
@@ -591,14 +649,9 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
         killProcesses(queue);
 
         const selectedFilter = AUDIO_FILTERS[queue.filter] || AUDIO_FILTERS.off;
-        const clientSelector = song.useFallbackClient
-            ? FALLBACK_EXTRACTOR_ARGS
-            : PRIMARY_EXTRACTOR_ARGS;
-
-        const ytProcess = spawn('yt-dlp', [
+        const sourceName = song.source || detectSourceType(song.url);
+        const ytdlpArgs = [
             song.url,
-            ...getCookieArgs(),
-            '--extractor-args', clientSelector,
             '--format', 'bestaudio/best',
             '-o', '-',
             '--no-part',
@@ -608,7 +661,14 @@ async function processQueue(guildId, reloadSeekSeconds = null) {
             '--no-playlist',
             '--quiet',
             '--no-warnings'
-        ], { stdio: ['ignore', 'pipe', 'pipe'] });
+        ];
+
+        if (sourceName === 'YouTube') {
+            ytdlpArgs.splice(1, 0, ...getCookieArgs());
+            ytdlpArgs.push('--extractor-args', song.useFallbackClient ? YOUTUBE_FALLBACK_ARGS : YOUTUBE_PRIMARY_ARGS);
+        }
+
+        const ytProcess = spawn('yt-dlp', ytdlpArgs, { stdio: ['ignore', 'pipe', 'pipe'] });
 
         const ffmpegArgs = [
             ...(canSeek ? ['-ss', String(seekSec)] : []),
