@@ -21,6 +21,7 @@ const {
 } = require('./musicManager');
 const {
     minigameCommandData,
+    wrapDeferredInteraction,
     handleMinigameCommand,
     handleMinigameMessage,
     handleMinigameInteraction
@@ -176,38 +177,6 @@ const commands = [
         .addIntegerOption(o => o.setName('so_vang').setDescription('Số vàng muốn chuyển').setRequired(true).setMinValue(10)),
     new SlashCommandBuilder().setName('boss').setDescription('Triệu hồi hoặc xem World Boss máy chủ'),
     new SlashCommandBuilder()
-        .setName('taixiu')
-        .setDescription('Chơi minigame Tài Xỉu đặt cược Vàng')
-        .addStringOption(o =>
-            o.setName('cua')
-                .setDescription('Chọn cửa Tài hoặc Xỉu')
-                .setRequired(true)
-                .addChoices({ name: 'Tài (11-18)', value: 'tai' }, { name: 'Xỉu (3-10)', value: 'xiu' })
-        )
-        .addIntegerOption(o => o.setName('tien_cuoc').setDescription('Số vàng đặt cược').setRequired(true).setMinValue(10)),
-    new SlashCommandBuilder()
-        .setName('baucua')
-        .setDescription('Chơi minigame Bầu Cua đặt cược Vàng')
-        .addStringOption(o =>
-            o.setName('linh_vat')
-                .setDescription('Chọn linh vật')
-                .setRequired(true)
-                .addChoices(
-                    { name: '🍐 Bầu', value: 'bau' },
-                    { name: '🦀 Cua', value: 'cua' },
-                    { name: '🦐 Tôm', value: 'tom' },
-                    { name: '🐟 Cá', value: 'ca' },
-                    { name: '🐓 Gà', value: 'ga' },
-                    { name: '🦌 Nai', value: 'nai' }
-                )
-        )
-        .addIntegerOption(o => o.setName('tien_cuoc').setDescription('Số vàng đặt cược').setRequired(true).setMinValue(10)),
-    new SlashCommandBuilder()
-        .setName('pvp')
-        .setDescription('Thách đấu Oẳn Tù Tì PvP đặt cược Vàng')
-        .addUserOption(o => o.setName('doi_thu').setDescription('Đối thủ thách đấu').setRequired(true))
-        .addIntegerOption(o => o.setName('tien_cuoc').setDescription('Số vàng đặt cược').setRequired(true).setMinValue(20)),
-    new SlashCommandBuilder()
         .setName('top')
         .setDescription('Xem Bảng Xếp Hạng máy chủ')
         .addStringOption(o =>
@@ -258,7 +227,10 @@ async function registerSlashCommands(applicationId) {
     for (let attempt = 1; attempt <= 2; attempt++) {
         try {
             await rest.put(Routes.applicationCommands(applicationId), { body: commands });
-            console.log('🚀 Đã đồng bộ Slash Commands v8.0 toàn cầu thành công!');
+            for (const guild of client.guilds.cache.values()) {
+                await rest.put(Routes.applicationGuildCommands(applicationId, guild.id), { body: [] }).catch(() => {});
+            }
+            console.log('🚀 Đã đồng bộ Slash Commands v8.1 (chỉ giữ /minigame) & dọn lệnh cũ thành công!');
             return;
         } catch (err) {
             console.error(`⚠️ Lần ${attempt} đồng bộ Slash Commands thất bại:`, err.message);
@@ -341,9 +313,6 @@ client.on('interactionCreate', async interaction => {
             const cmd = interaction.commandName;
             if (
                 cmd === 'minigame' ||
-                cmd === 'taixiu' ||
-                cmd === 'baucua' ||
-                cmd === 'pvp' ||
                 cmd === '247' ||
                 cmd === 'hengio' ||
                 cmd === 'muavang' ||
@@ -363,7 +332,7 @@ client.on('interactionCreate', async interaction => {
                 if (cmd === 'muavang' || cmd === 'binhchonnhac' || cmd === 'nhacinfo' || cmd === 'phongnhac') {
                     return await handleSocialMusicCommand(interaction);
                 }
-                if (cmd === 'minigame' || cmd === 'taixiu' || cmd === 'baucua' || cmd === 'pvp') {
+                if (cmd === 'minigame') {
                     return await handleMinigameCommand(interaction);
                 }
                 if (cmd === '247') {
@@ -390,7 +359,16 @@ client.on('interactionCreate', async interaction => {
 
         if (interaction.isButton() || interaction.isStringSelectMenu() || interaction.isUserSelectMenu()) {
             if (await handleMusicExtraInteraction(interaction)) return;
-            if (await handleSocialMusicInteraction(interaction)) return;
+
+            const cid = interaction.customId || '';
+            if (cid.startsWith('soc_')) {
+                if (!interaction.deferred && !interaction.replied) {
+                    await interaction.deferUpdate().catch(() => {});
+                }
+                const wrappedSoc = wrapDeferredInteraction(interaction);
+                if (await handleSocialMusicInteraction(wrappedSoc)) return;
+            }
+
             if (await handleMinigameInteraction(interaction)) return;
         }
 

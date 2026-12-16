@@ -58,19 +58,12 @@ function playSlotSpin(guildId, userId, username, betAmount = 200) {
     const { user } = rewardPlayer(guildId, userId, username, { gold: payout, exp: expGain });
     const doubleBet = Math.min(50000, cleanBet * 2);
 
-    const slotBox =
-        '```text\n' +
-        '╔═════╦═════╦═════╗\n' +
-        `║  ${icons[0]}  ║  ${icons[1]}  ║  ${icons[2]}  ║\n` +
-        '╚═════╩═════╩═════╝\n' +
-        '```';
-
     const embed = new EmbedBuilder()
         .setColor(color)
         .setTitle(`🎰 MÁY XÈNG HOÀNG KIM 777 • Cược: ${cleanBet.toLocaleString()} Vàng`)
         .setDescription(
             `👤 Người chơi: <@${userId}>\n` +
-            slotBox +
+            `### ▸  【 ${icons[0]} 】  【 ${icons[1]} 】  【 ${icons[2]} 】  ◂\n` +
             `**${outcomeTitle}**\n` +
             (payout > 0
                 ? `🏆 Nhận về: **+${payout.toLocaleString()} Vàng** & **+${expGain} EXP**`

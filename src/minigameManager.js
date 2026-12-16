@@ -20,6 +20,8 @@ const { playSlotSpin, handleSlotButton } = require('./minigames/slotMachine');
 const { startPokerDiceGame, handlePokerDiceButton } = require('./minigames/pokerDice');
 const { prepareGoldRain } = require('./socialMusicFeatures');
 
+const processingClicks = new Set();
+
 const minigameCommandData = new SlashCommandBuilder()
     .setName('minigame')
     .setDescription('🕹️ Mở khu vui chơi 12 Mini-Game kiếm Vàng & EXP!')
@@ -50,6 +52,33 @@ const minigameCommandData = new SlashCommandBuilder()
             .setRequired(false)
     );
 
+function wrapDeferredInteraction(interaction) {
+    return new Proxy(interaction, {
+        get(target, prop) {
+            if (prop === 'update') {
+                return async data => {
+                    const clean = { ...(data || {}) };
+                    delete clean.fetchReply;
+                    if (target.deferred || target.replied) {
+                        return target.editReply(clean);
+                    }
+                    return target.update(clean);
+                };
+            }
+            if (prop === 'reply') {
+                return async data => {
+                    if (target.deferred || target.replied) {
+                        return target.followUp(data);
+                    }
+                    return target.reply(data);
+                };
+            }
+            const val = target[prop];
+            return typeof val === 'function' ? val.bind(target) : val;
+        }
+    });
+}
+
 function createArcadeHubPayload(guildId, userId, username, bet = 200) {
     const user = getPlayerProfile(guildId, userId, username);
     const cleanBet = Math.max(20, Math.min(50000, Math.floor(Number(bet) || 200)));
@@ -61,7 +90,7 @@ function createArcadeHubPayload(guildId, userId, username, bet = 200) {
             `Chào mừng <@${userId}> • Số dư: **${user.gold.toLocaleString()} Vàng** • Cấp độ: **Lv.${user.level}**\n` +
             `💵 Mức cược đang chọn: **${cleanBet.toLocaleString()} Vàng**\n\n` +
             `**🎲 Dân gian, PvP & Phi Thuyền:**\n` +
-            `• **🎲 Tài Xỉu** (\`/taixiu\`) • **🍐 Bầu Cua** (\`/baucua\`) • **✂️ PvP Oẳn Tù Tì** (\`/pvp\`) • **🚀 Phi Thuyền** (tới x25).\n\n` +
+            `• **🎲 Tài Xỉu** (x2.0) • **🍐 Bầu Cua** (x2–x4) • **✂️ PvP Oẳn Tù Tì** • **🚀 Phi Thuyền** (tới x25).\n\n` +
             `**🎰 Máy Xèng & Đấu Trí:**\n` +
             `• **🎰 Máy Xèng 777** (x15) • **🎲 Xí Ngầu Poker** (x6) • **🎵 Đoán Nhạc** (Miễn phí) • **🔤 Giải Mã Từ** (Miễn phí).\n\n` +
             `**💰 Sòng bài & Sinh tồn:**\n` +
@@ -153,41 +182,14 @@ async function handleMinigameCommand(interaction) {
         return interaction.reply({ content: '❌ Lệnh mini-game chỉ sử dụng được trong máy chủ!', ephemeral: true });
     }
 
-    const cmd = interaction.commandName;
-
-    if (cmd === 'taixiu') {
-        const cua = interaction.options.getString('cua');
-        const tien = interaction.options.getInteger('tien_cuoc');
-        const payload = playTaiXiuRound(interaction.guildId, interaction.user.id, interaction.user.username, cua, tien);
-        if (payload.error) return interaction.reply({ content: payload.error, ephemeral: true });
-        return interaction.reply(payload);
-    }
-
-    if (cmd === 'baucua') {
-        const linhVat = interaction.options.getString('linh_vat');
-        const tien = interaction.options.getInteger('tien_cuoc');
-        const payload = playBauCuaRound(interaction.guildId, interaction.user.id, interaction.user.username, linhVat, tien);
-        if (payload.error) return interaction.reply({ content: payload.error, ephemeral: true });
-        return interaction.reply(payload);
-    }
-
-    if (cmd === 'pvp') {
-        const doiThu = interaction.options.getUser('doi_thu');
-        const tien = interaction.options.getInteger('tien_cuoc');
-        const res = createPvpChallenge(interaction.guildId, interaction.user, doiThu, tien);
-        if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
-        const msg = await interaction.reply({ ...res.payload, fetchReply: true });
-        res.commit(data => msg.edit(data));
-        return;
-    }
-
     const choice = interaction.options?.getString('tro_choi') || '';
     const bet = interaction.options?.getInteger('cuoc') || 200;
 
     if (choice === 'crash') {
         const res = prepareCrashGame(interaction.guildId, interaction.user.id, interaction.user.username, bet);
         if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
-        const msg = await interaction.reply({ ...res.payload, fetchReply: true });
+        await interaction.deferReply();
+        const msg = await interaction.editReply(res.payload);
         res.commit(data => msg.edit(data));
         return;
     }
@@ -195,7 +197,8 @@ async function handleMinigameCommand(interaction) {
     if (choice === 'quiz') {
         const res = prepareGuessSongGame(interaction.channelId);
         if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
-        const msg = await interaction.reply({ ...res.payload, fetchReply: true });
+        await interaction.deferReply();
+        const msg = await interaction.editReply(res.payload);
         res.commit(data => msg.edit(data));
         return;
     }
@@ -203,7 +206,8 @@ async function handleMinigameCommand(interaction) {
     if (choice === 'word') {
         const res = prepareWordScrambleGame(interaction.channelId);
         if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
-        const msg = await interaction.reply({ ...res.payload, fetchReply: true });
+        await interaction.deferReply();
+        const msg = await interaction.editReply(res.payload);
         res.commit(data => msg.edit(data));
         return;
     }
@@ -211,7 +215,8 @@ async function handleMinigameCommand(interaction) {
     if (choice === 'roulette') {
         const res = prepareRouletteLobby(interaction, bet);
         if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
-        const msg = await interaction.reply({ ...res.payload, fetchReply: true });
+        await interaction.deferReply();
+        const msg = await interaction.editReply(res.payload);
         res.commit(data => msg.edit(data));
         return;
     }
@@ -390,172 +395,191 @@ async function handleMinigameInteraction(interaction) {
         return true;
     }
 
-    if (id === 'mg_hub_home' || id.startsWith('mg_hub_home_')) {
-        const bet = Number(id.replace('mg_hub_home_', '')) || 200;
-        const payload = createArcadeHubPayload(interaction.guildId, interaction.user.id, interaction.user.username, bet);
-        await interaction.update(payload).catch(() => {});
-        return true;
-    }
-
-    if (id.startsWith('mg_hub_bet_')) {
-        const bet = Number(id.replace('mg_hub_bet_', '')) || 200;
-        const payload = createArcadeHubPayload(interaction.guildId, interaction.user.id, interaction.user.username, bet);
-        await interaction.update(payload).catch(() => {});
-        return true;
-    }
-
-    if (id.startsWith('mg_hub_rain_')) {
-        const bet = Math.max(200, Number(id.replace('mg_hub_rain_', '')) || 200);
-        const res = prepareGoldRain(interaction.guildId, interaction.channelId, interaction.user, bet);
-        if (res.error) {
-            await interaction.reply({ content: res.error, ephemeral: true }).catch(() => {});
-        } else {
-            const msg = await interaction.reply({ ...res.payload, fetchReply: true }).catch(() => null);
-            res.commit(data => (msg ? msg.edit(data) : interaction.editReply(data)));
+    const userId = interaction.user.id;
+    if (processingClicks.has(userId)) {
+        if (!interaction.deferred && !interaction.replied) {
+            await interaction.deferUpdate().catch(() => {});
         }
         return true;
     }
 
-    if (id.startsWith('mg_hub_tx_')) {
-        const bet = Number(id.replace('mg_hub_tx_', '')) || 200;
-        const payload = openTaiXiuBoard(interaction.guildId, interaction.user.id, interaction.user.username, bet);
-        await interaction.update(payload).catch(() => {});
-        return true;
-    }
-
-    if (id.startsWith('mg_hub_bc_')) {
-        const bet = Number(id.replace('mg_hub_bc_', '')) || 200;
-        const payload = openBauCuaBoard(interaction.guildId, interaction.user.id, interaction.user.username, bet);
-        await interaction.update(payload).catch(() => {});
-        return true;
-    }
-
-    if (id.startsWith('mg_hub_pvp_')) {
-        const bet = Number(id.replace('mg_hub_pvp_', '')) || 200;
-        const payload = openPvpOpponentPicker(interaction.guildId, interaction.user.id, interaction.user.username, bet);
-        await interaction.update(payload).catch(() => {});
-        return true;
-    }
-
-    if (id.startsWith('mg_hub_crash_')) {
-        const bet = Number(id.replace('mg_hub_crash_', '')) || 200;
-        const res = prepareCrashGame(interaction.guildId, interaction.user.id, interaction.user.username, bet);
-        if (res.error) {
-            await interaction.reply({ content: res.error, ephemeral: true }).catch(() => {});
-        } else {
-            const msg = await interaction.update({ ...res.payload, fetchReply: true }).catch(() => null);
-            res.commit(data => (msg ? msg.edit(data) : interaction.editReply(data)));
+    processingClicks.add(userId);
+    try {
+        if (!interaction.deferred && !interaction.replied) {
+            await interaction.deferUpdate().catch(() => {});
         }
-        return true;
-    }
+        const ix = wrapDeferredInteraction(interaction);
 
-    if (id.startsWith('mg_hub_slot_')) {
-        const bet = Number(id.replace('mg_hub_slot_', '')) || 200;
-        const payload = playSlotSpin(interaction.guildId, interaction.user.id, interaction.user.username, bet);
-        if (payload.error) {
-            await interaction.reply({ content: payload.error, ephemeral: true }).catch(() => {});
-        } else {
-            await interaction.update(payload).catch(() => {});
+        if (id === 'mg_hub_home' || id.startsWith('mg_hub_home_')) {
+            const bet = Number(id.replace('mg_hub_home_', '')) || 200;
+            const payload = createArcadeHubPayload(ix.guildId, ix.user.id, ix.user.username, bet);
+            await ix.update(payload).catch(() => {});
+            return true;
         }
-        return true;
-    }
 
-    if (id.startsWith('mg_hub_pdice_')) {
-        const bet = Number(id.replace('mg_hub_pdice_', '')) || 200;
-        const payload = startPokerDiceGame(interaction.guildId, interaction.user.id, interaction.user.username, bet);
-        if (payload.error) {
-            await interaction.reply({ content: payload.error, ephemeral: true }).catch(() => {});
-        } else {
-            await interaction.update(payload).catch(() => {});
+        if (id.startsWith('mg_hub_bet_')) {
+            const bet = Number(id.replace('mg_hub_bet_', '')) || 200;
+            const payload = createArcadeHubPayload(ix.guildId, ix.user.id, ix.user.username, bet);
+            await ix.update(payload).catch(() => {});
+            return true;
         }
-        return true;
-    }
 
-    if (id === 'mg_hub_quiz') {
-        const res = prepareGuessSongGame(interaction.channelId);
-        if (res.error) {
-            await interaction.reply({ content: res.error, ephemeral: true }).catch(() => {});
-        } else {
-            const msg = await interaction.update({ ...res.payload, fetchReply: true }).catch(() => null);
-            res.commit(data => (msg ? msg.edit(data) : interaction.editReply(data)));
+        if (id.startsWith('mg_hub_rain_')) {
+            const bet = Math.max(200, Number(id.replace('mg_hub_rain_', '')) || 200);
+            const res = prepareGoldRain(ix.guildId, ix.channelId, ix.user, bet);
+            if (res.error) {
+                await ix.reply({ content: res.error, ephemeral: true }).catch(() => {});
+            } else {
+                const msg = await ix.reply(res.payload).catch(() => null);
+                if (msg) res.commit(data => msg.edit(data));
+            }
+            return true;
         }
-        return true;
-    }
 
-    if (id === 'mg_hub_word') {
-        const res = prepareWordScrambleGame(interaction.channelId);
-        if (res.error) {
-            await interaction.reply({ content: res.error, ephemeral: true }).catch(() => {});
-        } else {
-            const msg = await interaction.update({ ...res.payload, fetchReply: true }).catch(() => null);
-            res.commit(data => (msg ? msg.edit(data) : interaction.editReply(data)));
+        if (id.startsWith('mg_hub_tx_')) {
+            const bet = Number(id.replace('mg_hub_tx_', '')) || 200;
+            const payload = openTaiXiuBoard(ix.guildId, ix.user.id, ix.user.username, bet);
+            await ix.update(payload).catch(() => {});
+            return true;
         }
-        return true;
-    }
 
-    if (id.startsWith('mg_hub_bj_')) {
-        const bet = Number(id.replace('mg_hub_bj_', '')) || 200;
-        const payload = startBlackjackGame(interaction, bet);
-        if (payload.error) {
-            await interaction.reply({ content: payload.error, ephemeral: true }).catch(() => {});
-        } else {
-            await interaction.update(payload).catch(() => {});
+        if (id.startsWith('mg_hub_bc_')) {
+            const bet = Number(id.replace('mg_hub_bc_', '')) || 200;
+            const payload = openBauCuaBoard(ix.guildId, ix.user.id, ix.user.username, bet);
+            await ix.update(payload).catch(() => {});
+            return true;
         }
-        return true;
-    }
 
-    if (id.startsWith('mg_hub_mine_')) {
-        const bet = Number(id.replace('mg_hub_mine_', '')) || 200;
-        const payload = startMinesGame(interaction, bet);
-        if (payload.error) {
-            await interaction.reply({ content: payload.error, ephemeral: true }).catch(() => {});
-        } else {
-            await interaction.update(payload).catch(() => {});
+        if (id.startsWith('mg_hub_pvp_')) {
+            const bet = Number(id.replace('mg_hub_pvp_', '')) || 200;
+            const payload = openPvpOpponentPicker(ix.guildId, ix.user.id, ix.user.username, bet);
+            await ix.update(payload).catch(() => {});
+            return true;
         }
-        return true;
-    }
 
-    if (id.startsWith('mg_hub_hilo_')) {
-        const bet = Number(id.replace('mg_hub_hilo_', '')) || 200;
-        const payload = startHigherLowerGame(interaction, bet);
-        if (payload.error) {
-            await interaction.reply({ content: payload.error, ephemeral: true }).catch(() => {});
-        } else {
-            await interaction.update(payload).catch(() => {});
+        if (id.startsWith('mg_hub_crash_')) {
+            const bet = Number(id.replace('mg_hub_crash_', '')) || 200;
+            const res = prepareCrashGame(ix.guildId, ix.user.id, ix.user.username, bet);
+            if (res.error) {
+                await ix.reply({ content: res.error, ephemeral: true }).catch(() => {});
+            } else {
+                const msg = await ix.update(res.payload).catch(() => null);
+                res.commit(data => (msg ? msg.edit(data) : ix.editReply(data)));
+            }
+            return true;
         }
-        return true;
-    }
 
-    if (id.startsWith('mg_hub_rr_')) {
-        const bet = Number(id.replace('mg_hub_rr_', '')) || 200;
-        const res = prepareRouletteLobby(interaction, bet);
-        if (res.error) {
-            await interaction.reply({ content: res.error, ephemeral: true }).catch(() => {});
-        } else {
-            const msg = await interaction.update({ ...res.payload, fetchReply: true }).catch(() => null);
-            res.commit(data => (msg ? msg.edit(data) : interaction.editReply(data)));
+        if (id.startsWith('mg_hub_slot_')) {
+            const bet = Number(id.replace('mg_hub_slot_', '')) || 200;
+            const payload = playSlotSpin(ix.guildId, ix.user.id, ix.user.username, bet);
+            if (payload.error) {
+                await ix.reply({ content: payload.error, ephemeral: true }).catch(() => {});
+            } else {
+                await ix.update(payload).catch(() => {});
+            }
+            return true;
         }
-        return true;
+
+        if (id.startsWith('mg_hub_pdice_')) {
+            const bet = Number(id.replace('mg_hub_pdice_', '')) || 200;
+            const payload = startPokerDiceGame(ix.guildId, ix.user.id, ix.user.username, bet);
+            if (payload.error) {
+                await ix.reply({ content: payload.error, ephemeral: true }).catch(() => {});
+            } else {
+                await ix.update(payload).catch(() => {});
+            }
+            return true;
+        }
+
+        if (id === 'mg_hub_quiz') {
+            const res = prepareGuessSongGame(ix.channelId);
+            if (res.error) {
+                await ix.reply({ content: res.error, ephemeral: true }).catch(() => {});
+            } else {
+                const msg = await ix.update(res.payload).catch(() => null);
+                res.commit(data => (msg ? msg.edit(data) : ix.editReply(data)));
+            }
+            return true;
+        }
+
+        if (id === 'mg_hub_word') {
+            const res = prepareWordScrambleGame(ix.channelId);
+            if (res.error) {
+                await ix.reply({ content: res.error, ephemeral: true }).catch(() => {});
+            } else {
+                const msg = await ix.update(res.payload).catch(() => null);
+                res.commit(data => (msg ? msg.edit(data) : ix.editReply(data)));
+            }
+            return true;
+        }
+
+        if (id.startsWith('mg_hub_bj_')) {
+            const bet = Number(id.replace('mg_hub_bj_', '')) || 200;
+            const payload = startBlackjackGame(ix, bet);
+            if (payload.error) {
+                await ix.reply({ content: payload.error, ephemeral: true }).catch(() => {});
+            } else {
+                await ix.update(payload).catch(() => {});
+            }
+            return true;
+        }
+
+        if (id.startsWith('mg_hub_mine_')) {
+            const bet = Number(id.replace('mg_hub_mine_', '')) || 200;
+            const payload = startMinesGame(ix, bet);
+            if (payload.error) {
+                await ix.reply({ content: payload.error, ephemeral: true }).catch(() => {});
+            } else {
+                await ix.update(payload).catch(() => {});
+            }
+            return true;
+        }
+
+        if (id.startsWith('mg_hub_hilo_')) {
+            const bet = Number(id.replace('mg_hub_hilo_', '')) || 200;
+            const payload = startHigherLowerGame(ix, bet);
+            if (payload.error) {
+                await ix.reply({ content: payload.error, ephemeral: true }).catch(() => {});
+            } else {
+                await ix.update(payload).catch(() => {});
+            }
+            return true;
+        }
+
+        if (id.startsWith('mg_hub_rr_')) {
+            const bet = Number(id.replace('mg_hub_rr_', '')) || 200;
+            const res = prepareRouletteLobby(ix, bet);
+            if (res.error) {
+                await ix.reply({ content: res.error, ephemeral: true }).catch(() => {});
+            } else {
+                const msg = await ix.update(res.payload).catch(() => null);
+                res.commit(data => (msg ? msg.edit(data) : ix.editReply(data)));
+            }
+            return true;
+        }
+
+        if (await handleTaiXiuButton(ix)) return true;
+        if (await handleBauCuaButton(ix)) return true;
+        if (await handlePvpInteraction(ix)) return true;
+        if (await handleCrashButton(ix)) return true;
+        if (await handleSlotButton(ix)) return true;
+        if (await handlePokerDiceButton(ix)) return true;
+        if (await handleGuessSongButton(ix)) return true;
+        if (await handleWordScrambleButton(ix)) return true;
+        if (await handleBlackjackButton(ix)) return true;
+        if (await handleMinesButton(ix)) return true;
+        if (await handleHigherLowerButton(ix)) return true;
+        if (await handleRouletteButton(ix)) return true;
+
+        return false;
+    } finally {
+        processingClicks.delete(userId);
     }
-
-    if (await handleTaiXiuButton(interaction)) return true;
-    if (await handleBauCuaButton(interaction)) return true;
-    if (await handlePvpInteraction(interaction)) return true;
-    if (await handleCrashButton(interaction)) return true;
-    if (await handleSlotButton(interaction)) return true;
-    if (await handlePokerDiceButton(interaction)) return true;
-    if (await handleGuessSongButton(interaction)) return true;
-    if (await handleWordScrambleButton(interaction)) return true;
-    if (await handleBlackjackButton(interaction)) return true;
-    if (await handleMinesButton(interaction)) return true;
-    if (await handleHigherLowerButton(interaction)) return true;
-    if (await handleRouletteButton(interaction)) return true;
-
-    return false;
 }
 
 module.exports = {
     minigameCommandData,
+    wrapDeferredInteraction,
     createArcadeHubPayload,
     handleMinigameCommand,
     handleMinigameMessage,
