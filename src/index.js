@@ -25,6 +25,16 @@ const {
     handleMinigameMessage,
     handleMinigameInteraction
 } = require('./minigameManager');
+const {
+    rainCommandData,
+    voteMusicCommandData,
+    songInfoCommandData,
+    tempRoomCommandData,
+    handleSocialMusicCommand,
+    handleSocialMusicMessage,
+    handleSocialMusicInteraction,
+    handleTempVoiceStateUpdate
+} = require('./socialMusicFeatures');
 const { isGuildApproved, getApprovedGuilds, getAllGuilds, saveDB, flushDB } = require('./database');
 
 const TOKEN = (process.env.DISCORD_TOKEN || '').trim();
@@ -124,6 +134,10 @@ const commands = [
         .setDescription('Xóa một bài hát khỏi hàng đợi theo số thứ tự')
         .addIntegerOption(o => o.setName('vi_tri').setDescription('Số thứ tự bài trong hàng đợi').setRequired(true).setMinValue(1)),
     new SlashCommandBuilder().setName('playlist').setDescription('Xem và phát Playlist cá nhân đã lưu'),
+    songInfoCommandData,
+    voteMusicCommandData,
+    tempRoomCommandData,
+    rainCommandData,
     minigameCommandData,
     new SlashCommandBuilder().setName('rpg').setDescription('Mở bảng nhân vật RPG & Nhạc Đạo'),
     new SlashCommandBuilder().setName('danhhieu').setDescription('Mở kho Danh Hiệu Nhạc Đạo để trang bị'),
@@ -244,7 +258,7 @@ async function registerSlashCommands(applicationId) {
     for (let attempt = 1; attempt <= 2; attempt++) {
         try {
             await rest.put(Routes.applicationCommands(applicationId), { body: commands });
-            console.log('🚀 Đã đồng bộ Slash Commands v7.7 toàn cầu thành công!');
+            console.log('🚀 Đã đồng bộ Slash Commands v8.0 toàn cầu thành công!');
             return;
         } catch (err) {
             console.error(`⚠️ Lần ${attempt} đồng bộ Slash Commands thất bại:`, err.message);
@@ -314,17 +328,29 @@ client.once('clientReady', async () => {
     startDailyReminderLoop();
 });
 
-client.on('voiceStateUpdate', (oldState, newState) => {
+client.on('voiceStateUpdate', async (oldState, newState) => {
     if (oldState.id === client.user?.id && oldState.channelId && !newState.channelId) {
         cleanupQueue(oldState.guild.id);
     }
+    await handleTempVoiceStateUpdate(oldState, newState).catch(() => {});
 });
 
 client.on('interactionCreate', async interaction => {
     try {
         if (interaction.isChatInputCommand()) {
             const cmd = interaction.commandName;
-            if (cmd === 'minigame' || cmd === 'taixiu' || cmd === 'baucua' || cmd === 'pvp' || cmd === '247' || cmd === 'hengio') {
+            if (
+                cmd === 'minigame' ||
+                cmd === 'taixiu' ||
+                cmd === 'baucua' ||
+                cmd === 'pvp' ||
+                cmd === '247' ||
+                cmd === 'hengio' ||
+                cmd === 'muavang' ||
+                cmd === 'binhchonnhac' ||
+                cmd === 'nhacinfo' ||
+                cmd === 'phongnhac'
+            ) {
                 if (!interaction.guildId) {
                     return await interaction.reply({ content: '❌ Lệnh này chỉ dùng trong máy chủ!', ephemeral: true });
                 }
@@ -333,6 +359,9 @@ client.on('interactionCreate', async interaction => {
                         content: '⛔ Máy chủ này chưa được cấp phép sử dụng bot! Liên hệ Owner dùng `/duyetserver`.',
                         ephemeral: true
                     });
+                }
+                if (cmd === 'muavang' || cmd === 'binhchonnhac' || cmd === 'nhacinfo' || cmd === 'phongnhac') {
+                    return await handleSocialMusicCommand(interaction);
                 }
                 if (cmd === 'minigame' || cmd === 'taixiu' || cmd === 'baucua' || cmd === 'pvp') {
                     return await handleMinigameCommand(interaction);
@@ -361,6 +390,7 @@ client.on('interactionCreate', async interaction => {
 
         if (interaction.isButton() || interaction.isStringSelectMenu() || interaction.isUserSelectMenu()) {
             if (await handleMusicExtraInteraction(interaction)) return;
+            if (await handleSocialMusicInteraction(interaction)) return;
             if (await handleMinigameInteraction(interaction)) return;
         }
 
@@ -379,6 +409,7 @@ client.on('interactionCreate', async interaction => {
 client.on('messageCreate', async message => {
     try {
         if (message.guild && isGuildApproved(message.guild.id)) {
+            if (await handleSocialMusicMessage(message)) return;
             if (await handleMinigameMessage(message)) return;
         }
         await handleMessage(message, client);

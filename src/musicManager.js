@@ -827,6 +827,7 @@ module.exports = {
     jumpToSong,
     clearUpcomingQueue,
     getElapsedSeconds,
+    formatDuration,
     skipSong,
     seekSong,
     toggleAutoplay,

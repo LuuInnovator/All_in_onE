@@ -15,10 +15,14 @@ const { startMinesGame, handleMinesButton } = require('./minigames/mines');
 const { startHigherLowerGame, handleHigherLowerButton } = require('./minigames/higherLower');
 const { prepareRouletteLobby, handleRouletteButton } = require('./minigames/russianRoulette');
 const { prepareWordScrambleGame, handleWordScrambleButton } = require('./minigames/wordScramble');
+const { prepareCrashGame, handleCrashButton } = require('./minigames/crash');
+const { playSlotSpin, handleSlotButton } = require('./minigames/slotMachine');
+const { startPokerDiceGame, handlePokerDiceButton } = require('./minigames/pokerDice');
+const { prepareGoldRain } = require('./socialMusicFeatures');
 
 const minigameCommandData = new SlashCommandBuilder()
     .setName('minigame')
-    .setDescription('🕹️ Mở khu vui chơi 9 Mini-Game kiếm Vàng & EXP!')
+    .setDescription('🕹️ Mở khu vui chơi 12 Mini-Game kiếm Vàng & EXP!')
     .addStringOption(opt =>
         opt.setName('tro_choi')
             .setDescription('Chọn nhanh trò chơi muốn mở')
@@ -27,6 +31,9 @@ const minigameCommandData = new SlashCommandBuilder()
                 { name: '🎲 Tài Xỉu', value: 'taixiu' },
                 { name: '🍐 Bầu Cua', value: 'baucua' },
                 { name: '✂️ Oẳn Tù Tì PvP', value: 'pvp' },
+                { name: '🚀 Phi Thuyền Nhân Hệ Số (Crash)', value: 'crash' },
+                { name: '🎰 Máy Xèng Hoàng Kim 777', value: 'slot' },
+                { name: '🎲 Xí Ngầu Poker 5 Viên', value: 'pokerdice' },
                 { name: '🎵 Đoán Tên Bài Hát / Ca Sĩ', value: 'quiz' },
                 { name: '🔤 Giải Mã Từ Khóa', value: 'word' },
                 { name: '🃏 Xì Dách Hoàng Gia', value: 'blackjack' },
@@ -49,17 +56,15 @@ function createArcadeHubPayload(guildId, userId, username, bet = 200) {
 
     const embed = new EmbedBuilder()
         .setColor('#00E5FF')
-        .setTitle('🕹️ TRUNG TÂM 9 MINI-GAME ALL-IN-ONE')
+        .setTitle('🕹️ TRUNG TÂM 12 MINI-GAME ALL-IN-ONE')
         .setDescription(
             `Chào mừng <@${userId}> • Số dư: **${user.gold.toLocaleString()} Vàng** • Cấp độ: **Lv.${user.level}**\n` +
             `💵 Mức cược đang chọn: **${cleanBet.toLocaleString()} Vàng**\n\n` +
-            `**🎲 Dân gian & PvP:**\n` +
-            `• **🎲 Tài Xỉu** (\`/taixiu\`): Tài (11-18) / Xỉu (3-10) ăn **x2.0**.\n` +
-            `• **🍐 Bầu Cua** (\`/baucua\`): Trúng 1/2/3 linh vật ăn **x2 / x3 / x4**.\n` +
-            `• **✂️ Oẳn Tù Tì PvP** (\`/pvp\`): Thách đấu người chơi khác ăn trọn quỹ.\n\n` +
-            `**🆓 Đấu trí miễn phí:**\n` +
-            `• **🎵 Đoán Bài Hát:** Thưởng tới **350 Vàng** • **🔤 Giải Mã Từ:** Thưởng tới **280 Vàng**.\n\n` +
-            `**💰 Sòng bài & Mạo hiểm:**\n` +
+            `**🎲 Dân gian, PvP & Phi Thuyền:**\n` +
+            `• **🎲 Tài Xỉu** (\`/taixiu\`) • **🍐 Bầu Cua** (\`/baucua\`) • **✂️ PvP Oẳn Tù Tì** (\`/pvp\`) • **🚀 Phi Thuyền** (tới x25).\n\n` +
+            `**🎰 Máy Xèng & Đấu Trí:**\n` +
+            `• **🎰 Máy Xèng 777** (x15) • **🎲 Xí Ngầu Poker** (x6) • **🎵 Đoán Nhạc** (Miễn phí) • **🔤 Giải Mã Từ** (Miễn phí).\n\n` +
+            `**💰 Sòng bài & Sinh tồn:**\n` +
             `• **🃏 Xì Dách** (x2.5) • **💣 Dò Mìn** (tới x38) • **📈 Cao Thấp** • **🔫 Cò Quay (Solo/Phòng)**.`
         )
         .setFooter({ text: 'Bấm chọn trò chơi bên dưới hoặc đổi mức cược ở hàng nút cuối!' });
@@ -76,10 +81,22 @@ function createArcadeHubPayload(guildId, userId, username, bet = 200) {
         new ButtonBuilder()
             .setCustomId(`mg_hub_pvp_${cleanBet}`)
             .setLabel('✂️ PvP Oẳn Tù Tì')
-            .setStyle(ButtonStyle.Primary)
+            .setStyle(ButtonStyle.Primary),
+        new ButtonBuilder()
+            .setCustomId(`mg_hub_crash_${cleanBet}`)
+            .setLabel('🚀 Phi Thuyền')
+            .setStyle(ButtonStyle.Danger)
     );
 
     const row2 = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId(`mg_hub_slot_${cleanBet}`)
+            .setLabel('🎰 Máy Xèng 777')
+            .setStyle(ButtonStyle.Success),
+        new ButtonBuilder()
+            .setCustomId(`mg_hub_pdice_${cleanBet}`)
+            .setLabel('🎲 Xí Ngầu Poker')
+            .setStyle(ButtonStyle.Primary),
         new ButtonBuilder()
             .setCustomId('mg_hub_quiz')
             .setLabel('🎵 Đoán Nhạc')
@@ -87,14 +104,14 @@ function createArcadeHubPayload(guildId, userId, username, bet = 200) {
         new ButtonBuilder()
             .setCustomId('mg_hub_word')
             .setLabel('🔤 Giải Mã Từ')
-            .setStyle(ButtonStyle.Primary),
-        new ButtonBuilder()
-            .setCustomId(`mg_hub_bj_${cleanBet}`)
-            .setLabel('🃏 Xì Dách')
-            .setStyle(ButtonStyle.Success)
+            .setStyle(ButtonStyle.Primary)
     );
 
     const row3 = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+            .setCustomId(`mg_hub_bj_${cleanBet}`)
+            .setLabel('🃏 Xì Dách')
+            .setStyle(ButtonStyle.Success),
         new ButtonBuilder()
             .setCustomId(`mg_hub_mine_${cleanBet}`)
             .setLabel('💣 Dò Mìn')
@@ -121,7 +138,11 @@ function createArcadeHubPayload(guildId, userId, username, bet = 200) {
         new ButtonBuilder()
             .setCustomId('mg_hub_bet_5000')
             .setLabel('💎 Cược 5,000')
-            .setStyle(cleanBet === 5000 ? ButtonStyle.Primary : ButtonStyle.Secondary)
+            .setStyle(cleanBet === 5000 ? ButtonStyle.Primary : ButtonStyle.Secondary),
+        new ButtonBuilder()
+            .setCustomId(`mg_hub_rain_${Math.max(200, cleanBet)}`)
+            .setLabel('🌧️ Thả Mưa Vàng')
+            .setStyle(ButtonStyle.Secondary)
     );
 
     return { embeds: [embed], components: [row1, row2, row3, row4] };
@@ -163,6 +184,14 @@ async function handleMinigameCommand(interaction) {
     const choice = interaction.options?.getString('tro_choi') || '';
     const bet = interaction.options?.getInteger('cuoc') || 200;
 
+    if (choice === 'crash') {
+        const res = prepareCrashGame(interaction.guildId, interaction.user.id, interaction.user.username, bet);
+        if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
+        const msg = await interaction.reply({ ...res.payload, fetchReply: true });
+        res.commit(data => msg.edit(data));
+        return;
+    }
+
     if (choice === 'quiz') {
         const res = prepareGuessSongGame(interaction.channelId);
         if (res.error) return interaction.reply({ content: res.error, ephemeral: true });
@@ -194,6 +223,10 @@ async function handleMinigameCommand(interaction) {
         payload = openBauCuaBoard(interaction.guildId, interaction.user.id, interaction.user.username, bet);
     } else if (choice === 'pvp') {
         payload = openPvpOpponentPicker(interaction.guildId, interaction.user.id, interaction.user.username, bet);
+    } else if (choice === 'slot') {
+        payload = playSlotSpin(interaction.guildId, interaction.user.id, interaction.user.username, bet);
+    } else if (choice === 'pokerdice') {
+        payload = startPokerDiceGame(interaction.guildId, interaction.user.id, interaction.user.username, bet);
     } else if (choice === 'blackjack') {
         payload = startBlackjackGame(interaction, bet);
     } else if (choice === 'mines') {
@@ -274,6 +307,17 @@ async function handleMinigameMessage(message) {
         user: message.author
     };
 
+    if (sub === 'crash' || sub === 'phithuyen') {
+        const res = prepareCrashGame(message.guild.id, message.author.id, message.author.username, bet);
+        if (res.error) {
+            await message.reply(res.error).catch(() => {});
+            return true;
+        }
+        const sent = await message.channel.send(res.payload).catch(() => null);
+        if (sent) res.commit(data => sent.edit(data));
+        return true;
+    }
+
     if (sub === 'quiz' || sub === 'nhac') {
         const res = prepareGuessSongGame(message.channel.id);
         if (res.error) {
@@ -314,6 +358,10 @@ async function handleMinigameMessage(message) {
         payload = openBauCuaBoard(message.guild.id, message.author.id, message.author.username, bet);
     } else if (sub === 'pvp' || sub === 'ott') {
         payload = openPvpOpponentPicker(message.guild.id, message.author.id, message.author.username, bet);
+    } else if (sub === 'slot' || sub === 'xeng') {
+        payload = playSlotSpin(message.guild.id, message.author.id, message.author.username, bet);
+    } else if (sub === 'poker' || sub === 'pokerdice' || sub === 'xingau') {
+        payload = startPokerDiceGame(message.guild.id, message.author.id, message.author.username, bet);
     } else if (sub === 'bj' || sub === 'xidach') {
         payload = startBlackjackGame(pseudoInteraction, bet);
     } else if (sub === 'mine' || sub === 'domin') {
@@ -356,6 +404,18 @@ async function handleMinigameInteraction(interaction) {
         return true;
     }
 
+    if (id.startsWith('mg_hub_rain_')) {
+        const bet = Math.max(200, Number(id.replace('mg_hub_rain_', '')) || 200);
+        const res = prepareGoldRain(interaction.guildId, interaction.channelId, interaction.user, bet);
+        if (res.error) {
+            await interaction.reply({ content: res.error, ephemeral: true }).catch(() => {});
+        } else {
+            const msg = await interaction.reply({ ...res.payload, fetchReply: true }).catch(() => null);
+            res.commit(data => (msg ? msg.edit(data) : interaction.editReply(data)));
+        }
+        return true;
+    }
+
     if (id.startsWith('mg_hub_tx_')) {
         const bet = Number(id.replace('mg_hub_tx_', '')) || 200;
         const payload = openTaiXiuBoard(interaction.guildId, interaction.user.id, interaction.user.username, bet);
@@ -374,6 +434,40 @@ async function handleMinigameInteraction(interaction) {
         const bet = Number(id.replace('mg_hub_pvp_', '')) || 200;
         const payload = openPvpOpponentPicker(interaction.guildId, interaction.user.id, interaction.user.username, bet);
         await interaction.update(payload).catch(() => {});
+        return true;
+    }
+
+    if (id.startsWith('mg_hub_crash_')) {
+        const bet = Number(id.replace('mg_hub_crash_', '')) || 200;
+        const res = prepareCrashGame(interaction.guildId, interaction.user.id, interaction.user.username, bet);
+        if (res.error) {
+            await interaction.reply({ content: res.error, ephemeral: true }).catch(() => {});
+        } else {
+            const msg = await interaction.update({ ...res.payload, fetchReply: true }).catch(() => null);
+            res.commit(data => (msg ? msg.edit(data) : interaction.editReply(data)));
+        }
+        return true;
+    }
+
+    if (id.startsWith('mg_hub_slot_')) {
+        const bet = Number(id.replace('mg_hub_slot_', '')) || 200;
+        const payload = playSlotSpin(interaction.guildId, interaction.user.id, interaction.user.username, bet);
+        if (payload.error) {
+            await interaction.reply({ content: payload.error, ephemeral: true }).catch(() => {});
+        } else {
+            await interaction.update(payload).catch(() => {});
+        }
+        return true;
+    }
+
+    if (id.startsWith('mg_hub_pdice_')) {
+        const bet = Number(id.replace('mg_hub_pdice_', '')) || 200;
+        const payload = startPokerDiceGame(interaction.guildId, interaction.user.id, interaction.user.username, bet);
+        if (payload.error) {
+            await interaction.reply({ content: payload.error, ephemeral: true }).catch(() => {});
+        } else {
+            await interaction.update(payload).catch(() => {});
+        }
         return true;
     }
 
@@ -447,6 +541,9 @@ async function handleMinigameInteraction(interaction) {
     if (await handleTaiXiuButton(interaction)) return true;
     if (await handleBauCuaButton(interaction)) return true;
     if (await handlePvpInteraction(interaction)) return true;
+    if (await handleCrashButton(interaction)) return true;
+    if (await handleSlotButton(interaction)) return true;
+    if (await handlePokerDiceButton(interaction)) return true;
     if (await handleGuessSongButton(interaction)) return true;
     if (await handleWordScrambleButton(interaction)) return true;
     if (await handleBlackjackButton(interaction)) return true;
